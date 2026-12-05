@@ -1,0 +1,11 @@
+{
+  "java.import.gradle.java.home": "C:\\Program Files\\Axiom\\AxiomJDK-Pro-17-Full",
+  "java.jdt.ls.java.home": "C:\\Program Files\\Axiom\\AxiomJDK-Pro-17-Full",
+  "java.configuration.runtimes": [
+    {
+      "name": "JavaSE-17",
+      "path": "C:\\Program Files\\Axiom\\AxiomJDK-Pro-17-Full",
+      "default": true
+    }
+  ]
+}

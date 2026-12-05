@@ -4,6 +4,10 @@
 ## Required for Gradle to find the Android SDK:
 sdk.dir=C\:\\Users\\YOUR_USER\\AppData\\Local\\Android\\Sdk
 
+## Required if your default JVM is newer than Java 22 (Gradle 8.9 max):
+## Point this at a JDK 17 (or 21) install.
+# org.gradle.java.home=C\:\\Program Files\\Axiom\\AxiomJDK-Pro-17-Full
+
 ## Optional / recommended free API keys:
 STEAM_API_KEY=
 OPENDOTA_API_KEY=

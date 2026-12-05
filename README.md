@@ -42,6 +42,16 @@ Tournament data may include Liquipedia content under **CC-BY-SA**. Match analyti
 
 ## Build
 
+Use **JDK 17** (or 21) for Gradle. Gradle 8.9 does not support JVM 25+.
+
+In `local.properties` set (example):
+
+```properties
+org.gradle.java.home=C\:\\Program Files\\Axiom\\AxiomJDK-Pro-17-Full
+```
+
+In Android Studio / IntelliJ: **Settings → Build → Build Tools → Gradle → Gradle JDK → 17**.
+
 ```bash
 ./gradlew :app:assembleDebug
 ```
