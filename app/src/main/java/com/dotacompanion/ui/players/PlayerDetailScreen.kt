@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -15,6 +16,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.StarOutline
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -41,6 +45,7 @@ import com.dotacompanion.R
 import com.dotacompanion.domain.model.FavoriteRef
 import com.dotacompanion.domain.model.FavoriteType
 import com.dotacompanion.domain.model.Hero
+import com.dotacompanion.domain.model.MatchSummary
 import com.dotacompanion.domain.model.PlayerDetails
 import com.dotacompanion.domain.repository.PlayerRepository
 import com.dotacompanion.domain.repository.PreferencesRepository
@@ -54,6 +59,7 @@ import com.dotacompanion.ui.components.SectionTitle
 import com.dotacompanion.ui.components.formatDuration
 import com.dotacompanion.ui.components.formatWinRate
 import com.dotacompanion.ui.theme.DotaCream
+import com.dotacompanion.ui.theme.DotaCrimson
 import com.dotacompanion.ui.theme.DotaGold
 import com.dotacompanion.ui.theme.DotaMuted
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -70,6 +76,9 @@ import kotlinx.coroutines.launch
 data class PlayerUiState(
     val loading: Boolean = true,
     val details: PlayerDetails? = null,
+    val matches: List<MatchSummary> = emptyList(),
+    val matchesLoadingMore: Boolean = false,
+    val canLoadMoreMatches: Boolean = false,
     val heroesById: Map<Int, Hero> = emptyMap(),
     val error: Throwable? = null,
 )
@@ -99,9 +108,38 @@ class PlayerDetailViewModel @Inject constructor(
             val heroes = wikiRepository.getHeroes().getOrDefault(emptyList()).associateBy { it.id }
             playerRepository.getPlayer(accountId)
                 .onSuccess { d ->
-                    _state.update { it.copy(loading = false, details = d, heroesById = heroes) }
+                    _state.update {
+                        it.copy(
+                            loading = false,
+                            details = d,
+                            matches = d.recentMatches,
+                            canLoadMoreMatches = d.recentMatches.size >= 20,
+                            heroesById = heroes,
+                        )
+                    }
                 }
                 .onFailure { e -> _state.update { it.copy(loading = false, error = e) } }
+        }
+    }
+
+    fun loadMoreMatches() {
+        if (_state.value.matchesLoadingMore || !_state.value.canLoadMoreMatches) return
+        viewModelScope.launch {
+            val offset = _state.value.matches.size
+            _state.update { it.copy(matchesLoadingMore = true) }
+            playerRepository.getPlayerMatches(accountId, offset = offset, limit = 20)
+                .onSuccess { more ->
+                    _state.update {
+                        it.copy(
+                            matches = it.matches + more,
+                            matchesLoadingMore = false,
+                            canLoadMoreMatches = more.size >= 20,
+                        )
+                    }
+                }
+                .onFailure {
+                    _state.update { it.copy(matchesLoadingMore = false) }
+                }
         }
     }
 
@@ -172,6 +210,47 @@ fun PlayerDetailScreen(
                             MetaRow(stringResource(R.string.rating), d.rankTier?.toString() ?: "—")
                         }
                     }
+                    if (state.matches.isNotEmpty()) {
+                        item { SectionTitle(stringResource(R.string.recent_matches)) }
+                        items(state.matches, key = { it.matchId }) { match ->
+                            val hero = match.heroId?.let { state.heroesById[it] }
+                            DotaPanel(onClick = { onOpenMatch(match.matchId) }) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    AsyncImage(
+                                        model = hero?.img ?: hero?.icon,
+                                        contentDescription = hero?.localizedName,
+                                        modifier = Modifier.size(36.dp).clip(RoundedCornerShape(4.dp)),
+                                        contentScale = ContentScale.Crop,
+                                    )
+                                    Text(
+                                        "${hero?.localizedName ?: "Hero #${match.heroId}"}  ${match.kills}/${match.deaths}/${match.assists}  ${formatDuration(match.duration)}",
+                                        color = DotaCream,
+                                        modifier = Modifier.padding(start = 10.dp),
+                                    )
+                                }
+                            }
+                        }
+                        if (state.canLoadMoreMatches || state.matchesLoadingMore) {
+                            item {
+                                Button(
+                                    onClick = viewModel::loadMoreMatches,
+                                    enabled = !state.matchesLoadingMore,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    colors = ButtonDefaults.buttonColors(containerColor = DotaCrimson),
+                                ) {
+                                    if (state.matchesLoadingMore) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(18.dp),
+                                            color = DotaCream,
+                                            strokeWidth = 2.dp,
+                                        )
+                                    } else {
+                                        Text(stringResource(R.string.load_more_matches))
+                                    }
+                                }
+                            }
+                        }
+                    }
                     if (d.heroes.isNotEmpty()) {
                         item { SectionTitle(stringResource(R.string.heroes)) }
                         items(d.heroes) { heroStat ->
@@ -208,27 +287,6 @@ fun PlayerDetailScreen(
                                     "${peer.withWin}/${peer.withGames} (${formatWinRate(peer.withWin, peer.withGames - peer.withWin)})",
                                     color = DotaMuted,
                                 )
-                            }
-                        }
-                    }
-                    if (d.recentMatches.isNotEmpty()) {
-                        item { SectionTitle(stringResource(R.string.recent_matches)) }
-                        items(d.recentMatches) { match ->
-                            val hero = match.heroId?.let { state.heroesById[it] }
-                            DotaPanel(onClick = { onOpenMatch(match.matchId) }) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    AsyncImage(
-                                        model = hero?.img ?: hero?.icon,
-                                        contentDescription = hero?.localizedName,
-                                        modifier = Modifier.size(36.dp).clip(RoundedCornerShape(4.dp)),
-                                        contentScale = ContentScale.Crop,
-                                    )
-                                    Text(
-                                        "${hero?.localizedName ?: "Hero #${match.heroId}"}  ${match.kills}/${match.deaths}/${match.assists}  ${formatDuration(match.duration)}",
-                                        color = DotaCream,
-                                        modifier = Modifier.padding(start = 10.dp),
-                                    )
-                                }
                             }
                         }
                     }

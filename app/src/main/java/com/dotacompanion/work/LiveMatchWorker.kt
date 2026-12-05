@@ -77,9 +77,15 @@ class LiveMatchWorker @AssistedInject constructor(
         fun enqueue(context: Context, intervalMinutes: Int) {
             val constraints = Constraints.Builder()
                 .setRequiredNetworkType(NetworkType.CONNECTED)
+                .setRequiresBatteryNotLow(true)
                 .build()
             val minutes = intervalMinutes.coerceIn(15, 60).toLong()
-            val request = PeriodicWorkRequestBuilder<LiveMatchWorker>(minutes, TimeUnit.MINUTES)
+            val request = PeriodicWorkRequestBuilder<LiveMatchWorker>(
+                minutes,
+                TimeUnit.MINUTES,
+                (minutes / 3).coerceAtLeast(5),
+                TimeUnit.MINUTES,
+            )
                 .setConstraints(constraints)
                 .build()
             WorkManager.getInstance(context).enqueueUniquePeriodicWork(

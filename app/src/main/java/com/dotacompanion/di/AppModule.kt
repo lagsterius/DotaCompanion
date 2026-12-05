@@ -67,9 +67,20 @@ object NetworkModule {
         val logging = HttpLoggingInterceptor().apply {
             level = HttpLoggingInterceptor.Level.BASIC
         }
+        // Soft HTTP cache for OpenDota GETs — cuts radio wakeups on repeat screens.
+        val rewriteCacheControl = Interceptor { chain ->
+            val request = chain.request()
+            val response = chain.proceed(request)
+            if (!request.url.host.contains("opendota")) return@Interceptor response
+            response.newBuilder()
+                .removeHeader("Pragma")
+                .header("Cache-Control", "public, max-age=120")
+                .build()
+        }
         return OkHttpClient.Builder()
             .cache(cache)
             .addInterceptor(apiKeyInterceptor)
+            .addNetworkInterceptor(rewriteCacheControl)
             .addInterceptor(logging)
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
@@ -91,7 +102,17 @@ object NetworkModule {
     @Provides
     @Singleton
     fun provideDatabase(@ApplicationContext context: Context): AppDatabase =
-        Room.databaseBuilder(context, AppDatabase::class.java, "dota_companion.db").build()
+        Room.databaseBuilder(context, AppDatabase::class.java, "dota_companion.db")
+            .fallbackToDestructiveMigration()
+            .build()
+
+    @Provides
+    @Singleton
+    fun provideApiCacheDao(db: AppDatabase): com.dotacompanion.data.local.ApiCacheDao = db.apiCacheDao()
+
+    @Provides
+    @Singleton
+    fun provideNewsCacheDao(db: AppDatabase): com.dotacompanion.data.local.NewsCacheDao = db.newsCacheDao()
 }
 
 @Module

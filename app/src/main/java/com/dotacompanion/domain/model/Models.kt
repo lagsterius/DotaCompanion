@@ -1,5 +1,8 @@
 package com.dotacompanion.domain.model
 
+import kotlinx.serialization.Serializable
+
+@Serializable
 data class Tournament(
     val id: String,
     val name: String,
@@ -17,18 +20,41 @@ data class Tournament(
     val source: DataSource = DataSource.OPENDOTA,
 )
 
+@Serializable
 enum class TournamentStatus { PAST, RUNNING, UPCOMING, UNKNOWN }
 
+@Serializable
 enum class DataSource { LIQUIPEDIA, OPENDOTA }
 
+@Serializable
 data class TournamentDetails(
     val tournament: Tournament,
     val teams: List<TeamSummary> = emptyList(),
     val matches: List<MatchSummary> = emptyList(),
     val standings: List<StandingRow> = emptyList(),
+    val bracket: List<BracketRound> = emptyList(),
     val bracketNote: String? = null,
 )
 
+@Serializable
+data class BracketRound(
+    val name: String,
+    val matches: List<BracketMatch> = emptyList(),
+)
+
+@Serializable
+data class BracketMatch(
+    val id: String,
+    val team1Name: String? = null,
+    val team2Name: String? = null,
+    val team1Score: Int? = null,
+    val team2Score: Int? = null,
+    val winner: Int? = null,
+    val matchId: Long? = null,
+    val startTime: Long? = null,
+)
+
+@Serializable
 data class StandingRow(
     val place: String,
     val teamName: String,
@@ -37,6 +63,7 @@ data class StandingRow(
     val prize: String? = null,
 )
 
+@Serializable
 data class TeamSummary(
     val id: Long,
     val name: String,
@@ -61,6 +88,10 @@ data class PlayerSummary(
     val personaname: String? = null,
     val countryCode: String? = null,
     val isCurrent: Boolean = true,
+    /** Position/role label when known (Carry, Mid, …). */
+    val role: String? = null,
+    val gamesPlayed: Int? = null,
+    val wins: Int? = null,
 )
 
 data class PlayerDetails(
@@ -81,6 +112,10 @@ data class PeerStat(
     val avatarUrl: String? = null,
 )
 
+@Serializable
+enum class MatchLifecycle { PAST, LIVE, UPCOMING }
+
+@Serializable
 data class MatchSummary(
     val matchId: Long,
     val radiantName: String? = null,
@@ -96,6 +131,7 @@ data class MatchSummary(
     val deaths: Int? = null,
     val assists: Int? = null,
     val playerSlot: Int? = null,
+    val lifecycle: MatchLifecycle = MatchLifecycle.PAST,
 )
 
 data class MatchDetails(

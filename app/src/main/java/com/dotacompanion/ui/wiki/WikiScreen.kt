@@ -53,6 +53,7 @@ import com.dotacompanion.ui.components.EmptyBox
 import com.dotacompanion.ui.components.ErrorBox
 import com.dotacompanion.ui.components.LoadingBox
 import com.dotacompanion.ui.components.SectionTitle
+import com.dotacompanion.ui.components.SwipeableTabs
 import com.dotacompanion.ui.theme.DotaCream
 import com.dotacompanion.ui.theme.DotaGold
 import com.dotacompanion.ui.theme.DotaMuted
@@ -65,12 +66,17 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 data class WikiUiState(
-    val loading: Boolean = true,
+    val loadingHeroes: Boolean = false,
+    val loadingItems: Boolean = false,
+    val loadingPatches: Boolean = false,
     val heroes: List<Hero> = emptyList(),
     val items: List<GameItem> = emptyList(),
     val patches: List<PatchIndexEntry> = emptyList(),
     val selectedPatch: PatchNotes? = null,
-    val error: Throwable? = null,
+    val loadingPatchDetail: Boolean = false,
+    val errorHeroes: Throwable? = null,
+    val errorItems: Throwable? = null,
+    val errorPatches: Throwable? = null,
 )
 
 @HiltViewModel
@@ -80,44 +86,71 @@ class WikiViewModel @Inject constructor(
     private val _state = MutableStateFlow(WikiUiState())
     val state: StateFlow<WikiUiState> = _state.asStateFlow()
 
-    fun loadHeroes() = loadSection {
-        wikiRepository.getHeroes().getOrThrow().also { heroes ->
-            _state.update { it.copy(heroes = heroes) }
+    fun ensureTab(tab: Int) {
+        when (tab) {
+            0 -> loadHeroes()
+            1 -> loadItems()
+            2 -> loadPatches()
         }
     }
 
-    fun loadItems() = loadSection {
-        wikiRepository.getItems().getOrThrow().also { items ->
-            _state.update { it.copy(items = items) }
+    fun loadHeroes(force: Boolean = false) {
+        if (!force && (_state.value.heroes.isNotEmpty() || _state.value.loadingHeroes)) return
+        viewModelScope.launch {
+            _state.update { it.copy(loadingHeroes = true, errorHeroes = null) }
+            wikiRepository.getHeroes()
+                .onSuccess { heroes ->
+                    _state.update { it.copy(loadingHeroes = false, heroes = heroes) }
+                }
+                .onFailure { e ->
+                    _state.update { it.copy(loadingHeroes = false, errorHeroes = e) }
+                }
         }
     }
 
-    fun loadPatches() = loadSection {
-        wikiRepository.getPatchIndex().getOrThrow().also { patches ->
-            _state.update { it.copy(patches = patches) }
+    fun loadItems(force: Boolean = false) {
+        if (!force && (_state.value.items.isNotEmpty() || _state.value.loadingItems)) return
+        viewModelScope.launch {
+            _state.update { it.copy(loadingItems = true, errorItems = null) }
+            wikiRepository.getItems()
+                .onSuccess { items ->
+                    _state.update { it.copy(loadingItems = false, items = items) }
+                }
+                .onFailure { e ->
+                    _state.update { it.copy(loadingItems = false, errorItems = e) }
+                }
+        }
+    }
+
+    fun loadPatches(force: Boolean = false) {
+        if (!force && (_state.value.patches.isNotEmpty() || _state.value.loadingPatches)) return
+        viewModelScope.launch {
+            _state.update { it.copy(loadingPatches = true, errorPatches = null, selectedPatch = null) }
+            wikiRepository.getPatchIndex()
+                .onSuccess { patches ->
+                    _state.update { it.copy(loadingPatches = false, patches = patches) }
+                }
+                .onFailure { e ->
+                    _state.update { it.copy(loadingPatches = false, errorPatches = e) }
+                }
         }
     }
 
     fun openPatch(patch: String) {
         viewModelScope.launch {
-            _state.update { it.copy(loading = true, error = null) }
+            _state.update { it.copy(loadingPatchDetail = true) }
             wikiRepository.getPatchNotes(patch)
-                .onSuccess { notes -> _state.update { it.copy(loading = false, selectedPatch = notes) } }
-                .onFailure { e -> _state.update { it.copy(loading = false, error = e) } }
+                .onSuccess { notes ->
+                    _state.update { it.copy(loadingPatchDetail = false, selectedPatch = notes) }
+                }
+                .onFailure {
+                    _state.update { it.copy(loadingPatchDetail = false) }
+                }
         }
     }
 
     fun clearPatch() {
         _state.update { it.copy(selectedPatch = null) }
-    }
-
-    private fun loadSection(block: suspend () -> Unit) {
-        viewModelScope.launch {
-            _state.update { it.copy(loading = true, error = null, selectedPatch = null) }
-            runCatching { block() }
-                .onSuccess { _state.update { it.copy(loading = false) } }
-                .onFailure { e -> _state.update { it.copy(loading = false, error = e) } }
-        }
     }
 }
 
@@ -130,13 +163,10 @@ fun WikiScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     var tab by rememberSaveable { mutableIntStateOf(0) }
+    val tabs = listOf(R.string.tab_heroes, R.string.tab_items, R.string.tab_patches)
 
     LaunchedEffect(tab) {
-        when (tab) {
-            0 -> viewModel.loadHeroes()
-            1 -> viewModel.loadItems()
-            2 -> viewModel.loadPatches()
-        }
+        viewModel.ensureTab(tab)
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -149,13 +179,6 @@ fun WikiScreen(
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
-            )
-        } else {
-            Text(
-                text = stringResource(R.string.nav_wiki),
-                style = MaterialTheme.typography.headlineMedium,
-                color = DotaGold,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
             )
         }
         TabRow(
@@ -171,7 +194,7 @@ fun WikiScreen(
             },
             divider = {},
         ) {
-            listOf(R.string.tab_heroes, R.string.tab_items, R.string.tab_patches).forEachIndexed { i, res ->
+            tabs.forEachIndexed { i, res ->
                 Tab(
                     selected = tab == i,
                     onClick = {
@@ -185,78 +208,133 @@ fun WikiScreen(
             }
         }
 
-        when {
-            state.loading -> LoadingBox()
-            state.error != null -> ErrorBox(state.error) {
-                when (tab) {
-                    0 -> viewModel.loadHeroes()
-                    1 -> viewModel.loadItems()
-                    else -> viewModel.loadPatches()
+        if (state.selectedPatch != null) {
+            if (state.loadingPatchDetail) LoadingBox()
+            else PatchDetail(state.selectedPatch!!) { viewModel.clearPatch() }
+        } else {
+            SwipeableTabs(
+                pageCount = tabs.size,
+                selectedPage = tab,
+                onPageChange = { tab = it },
+                modifier = Modifier.weight(1f),
+            ) { page ->
+                when (page) {
+                    0 -> HeroesPage(
+                        state = state,
+                        onRetry = { viewModel.loadHeroes(force = true) },
+                        onOpenHero = onOpenHero,
+                    )
+                    1 -> ItemsPage(
+                        state = state,
+                        onRetry = { viewModel.loadItems(force = true) },
+                    )
+                    else -> PatchesPage(
+                        state = state,
+                        onRetry = { viewModel.loadPatches(force = true) },
+                        onOpenPatch = viewModel::openPatch,
+                    )
                 }
             }
-            state.selectedPatch != null -> PatchDetail(state.selectedPatch!!) { viewModel.clearPatch() }
-            tab == 0 && state.heroes.isEmpty() -> EmptyBox()
-            tab == 0 -> LazyColumn(
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                items(state.heroes, key = { it.id }) { hero ->
-                    DotaPanel(onClick = { onOpenHero(hero.id) }) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            AsyncImage(
-                                model = hero.img,
-                                contentDescription = hero.localizedName,
-                                modifier = Modifier.size(48.dp).clip(RoundedCornerShape(4.dp)),
-                                contentScale = ContentScale.Crop,
-                            )
-                            Column(Modifier.padding(start = 12.dp)) {
-                                Text(hero.localizedName, color = DotaCream, style = MaterialTheme.typography.titleMedium)
-                                Text(
-                                    listOfNotNull(hero.primaryAttr, hero.attackType).joinToString(" · "),
-                                    color = DotaMuted,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-            tab == 1 && state.items.isEmpty() -> EmptyBox()
-            tab == 1 -> LazyColumn(
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                items(state.items, key = { it.id }) { item ->
-                    DotaPanel {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            AsyncImage(
-                                model = item.img,
-                                contentDescription = item.name,
-                                modifier = Modifier.size(40.dp),
-                            )
-                            Column(Modifier.padding(start = 12.dp).weight(1f)) {
-                                Text(item.name, color = DotaCream, style = MaterialTheme.typography.titleMedium)
-                                item.hint.firstOrNull()?.let {
-                                    Text(it, color = DotaMuted, style = MaterialTheme.typography.bodyMedium)
-                                }
-                            }
-                            Text("${item.cost ?: "—"}", color = DotaGold)
-                        }
-                    }
-                }
-            }
-            tab == 2 && state.patches.isEmpty() -> EmptyBox()
-            else -> LazyColumn(
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                items(state.patches, key = { it.patch }) { patch ->
-                    DotaPanel(onClick = { viewModel.openPatch(patch.patch) }) {
-                        Text(patch.version ?: patch.patch, color = DotaCream, style = MaterialTheme.typography.titleMedium)
-                        Text(
-                            "Heroes: ${patch.heroesChanged ?: "—"} · Items: ${patch.itemsChanged ?: "—"}",
-                            color = DotaMuted,
+        }
+    }
+}
+
+@Composable
+private fun HeroesPage(
+    state: WikiUiState,
+    onRetry: () -> Unit,
+    onOpenHero: (Int) -> Unit,
+) {
+    when {
+        state.loadingHeroes && state.heroes.isEmpty() -> LoadingBox()
+        state.errorHeroes != null && state.heroes.isEmpty() -> ErrorBox(state.errorHeroes, onRetry = onRetry)
+        state.heroes.isEmpty() -> EmptyBox()
+        else -> LazyColumn(
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            items(state.heroes, key = { it.id }) { hero ->
+                DotaPanel(onClick = { onOpenHero(hero.id) }) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        AsyncImage(
+                            model = hero.img,
+                            contentDescription = hero.localizedName,
+                            modifier = Modifier.size(48.dp).clip(RoundedCornerShape(4.dp)),
+                            contentScale = ContentScale.Crop,
                         )
+                        Column(Modifier.padding(start = 12.dp)) {
+                            Text(hero.localizedName, color = DotaCream, style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                listOfNotNull(hero.primaryAttr, hero.attackType).joinToString(" · "),
+                                color = DotaMuted,
+                            )
+                        }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ItemsPage(
+    state: WikiUiState,
+    onRetry: () -> Unit,
+) {
+    when {
+        state.loadingItems && state.items.isEmpty() -> LoadingBox()
+        state.errorItems != null && state.items.isEmpty() -> ErrorBox(state.errorItems, onRetry = onRetry)
+        state.items.isEmpty() -> EmptyBox()
+        else -> LazyColumn(
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            items(state.items, key = { it.id }) { item ->
+                DotaPanel {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        AsyncImage(
+                            model = item.img,
+                            contentDescription = item.name,
+                            modifier = Modifier.size(40.dp),
+                        )
+                        Column(Modifier.padding(start = 12.dp).weight(1f)) {
+                            Text(item.name, color = DotaCream, style = MaterialTheme.typography.titleMedium)
+                            item.hint.firstOrNull()?.let {
+                                Text(it, color = DotaMuted, style = MaterialTheme.typography.bodyMedium)
+                            }
+                        }
+                        Text("${item.cost ?: "—"}", color = DotaGold)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PatchesPage(
+    state: WikiUiState,
+    onRetry: () -> Unit,
+    onOpenPatch: (String) -> Unit,
+) {
+    when {
+        state.loadingPatches && state.patches.isEmpty() -> LoadingBox()
+        state.errorPatches != null && state.patches.isEmpty() -> ErrorBox(state.errorPatches, onRetry = onRetry)
+        state.patches.isEmpty() -> EmptyBox()
+        else -> LazyColumn(
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            items(state.patches, key = { it.patch }) { patch ->
+                DotaPanel(onClick = { onOpenPatch(patch.patch) }) {
+                    Text(patch.version ?: patch.patch, color = DotaCream, style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "Heroes: ${patch.heroesChanged ?: "—"} · Items: ${patch.itemsChanged ?: "—"}",
+                        color = DotaMuted,
+                    )
                 }
             }
         }
@@ -283,6 +361,7 @@ private fun PatchDetail(notes: PatchNotes, onBack: () -> Unit) {
                 DotaPanel {
                     Text(change.name ?: change.key, color = DotaGold)
                     change.general.forEach { Text("• $it", color = DotaCream) }
+                    change.talents.forEach { Text("• Talent: $it", color = DotaMuted) }
                 }
             }
         }

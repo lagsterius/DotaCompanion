@@ -131,12 +131,6 @@ fun FavoritesScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     Column(Modifier.fillMaxSize()) {
-        Text(
-            text = stringResource(R.string.nav_favorites),
-            style = MaterialTheme.typography.headlineMedium,
-            color = DotaGold,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-        )
         when {
             state.loading -> LoadingBox()
             state.teams.isEmpty() && state.players.isEmpty() &&

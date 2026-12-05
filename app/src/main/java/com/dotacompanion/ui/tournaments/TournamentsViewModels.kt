@@ -27,9 +27,9 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 data class TournamentsUiState(
-    val loading: Boolean = true,
-    val items: List<Tournament> = emptyList(),
-    val error: Throwable? = null,
+    val loadingByStatus: Map<TournamentStatus, Boolean> = emptyMap(),
+    val itemsByStatus: Map<TournamentStatus, List<Tournament>> = emptyMap(),
+    val errorByStatus: Map<TournamentStatus, Throwable?> = emptyMap(),
     val usingLiquipedia: Boolean = false,
 )
 
@@ -43,18 +43,41 @@ class TournamentsViewModel @Inject constructor(
     private val _state = MutableStateFlow(TournamentsUiState(usingLiquipedia = repository.isUsingLiquipedia()))
     val state: StateFlow<TournamentsUiState> = _state.asStateFlow()
 
-    fun load(status: TournamentStatus) {
+    fun load(status: TournamentStatus, force: Boolean = false) {
+        val current = _state.value
+        if (!force && (current.itemsByStatus[status]?.isNotEmpty() == true || current.loadingByStatus[status] == true)) {
+            return
+        }
         viewModelScope.launch {
-            _state.update { it.copy(loading = true, error = null, usingLiquipedia = repository.isUsingLiquipedia()) }
+            _state.update {
+                it.copy(
+                    loadingByStatus = it.loadingByStatus + (status to true),
+                    errorByStatus = it.errorByStatus + (status to null),
+                    usingLiquipedia = repository.isUsingLiquipedia(),
+                )
+            }
             val locale = resolveLocale()
             repository.getTournaments(status)
                 .onSuccess { list ->
                     val localized = list.map { t ->
                         t.copy(name = translator.localize(t.name, locale))
                     }
-                    _state.update { it.copy(loading = false, items = localized, error = null) }
+                    _state.update {
+                        it.copy(
+                            loadingByStatus = it.loadingByStatus + (status to false),
+                            itemsByStatus = it.itemsByStatus + (status to localized),
+                            errorByStatus = it.errorByStatus + (status to null),
+                        )
+                    }
                 }
-                .onFailure { e -> _state.update { it.copy(loading = false, error = e) } }
+                .onFailure { e ->
+                    _state.update {
+                        it.copy(
+                            loadingByStatus = it.loadingByStatus + (status to false),
+                            errorByStatus = it.errorByStatus + (status to e),
+                        )
+                    }
+                }
         }
     }
 

@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -38,6 +39,7 @@ import androidx.lifecycle.viewModelScope
 import coil.compose.AsyncImage
 import com.dotacompanion.R
 import com.dotacompanion.domain.model.Hero
+import com.dotacompanion.domain.model.PlayerSummary
 import com.dotacompanion.domain.model.TeamDetails
 import com.dotacompanion.domain.repository.PreferencesRepository
 import com.dotacompanion.domain.repository.TeamRepository
@@ -171,12 +173,18 @@ fun TeamDetailScreen(
                             )
                         }
                     }
-                    if (d.players.isNotEmpty()) {
-                        item { SectionTitle(stringResource(R.string.roster)) }
-                        items(d.players) { player ->
-                            DotaPanel(onClick = { onOpenPlayer(player.accountId) }) {
-                                Text(player.name, color = DotaCream, style = MaterialTheme.typography.titleMedium)
-                            }
+                    val current = d.players.filter { it.isCurrent }
+                    val former = d.players.filter { !it.isCurrent }
+                    if (current.isNotEmpty()) {
+                        item { SectionTitle(stringResource(R.string.roster_current)) }
+                        items(current, key = { "cur-${it.accountId}" }) { player ->
+                            RosterPlayerRow(player = player, onOpenPlayer = onOpenPlayer)
+                        }
+                    }
+                    if (former.isNotEmpty()) {
+                        item { SectionTitle(stringResource(R.string.roster_former)) }
+                        items(former, key = { "ex-${it.accountId}" }) { player ->
+                            RosterPlayerRow(player = player, onOpenPlayer = onOpenPlayer)
                         }
                     }
                     if (d.heroes.isNotEmpty()) {
@@ -218,6 +226,37 @@ fun TeamDetailScreen(
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RosterPlayerRow(
+    player: PlayerSummary,
+    onOpenPlayer: (Long) -> Unit,
+) {
+    DotaPanel(onClick = { if (player.accountId > 0L) onOpenPlayer(player.accountId) }) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            AsyncImage(
+                model = player.avatarUrl,
+                contentDescription = player.name,
+                modifier = Modifier.size(48.dp).clip(CircleShape),
+                contentScale = ContentScale.Crop,
+            )
+            Column(Modifier.padding(start = 12.dp)) {
+                Text(player.name, color = DotaCream, style = MaterialTheme.typography.titleMedium)
+                val subtitle = listOfNotNull(
+                    player.role,
+                    player.personaname?.takeIf { it.isNotBlank() && !it.equals(player.name, ignoreCase = true) },
+                    player.gamesPlayed?.let { games ->
+                        val wins = player.wins ?: 0
+                        "$wins/$games"
+                    },
+                ).joinToString(" · ")
+                if (subtitle.isNotBlank()) {
+                    Text(subtitle, color = DotaMuted)
                 }
             }
         }

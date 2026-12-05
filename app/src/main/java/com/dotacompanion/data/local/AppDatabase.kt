@@ -32,7 +32,12 @@ interface NewsCacheDao {
     suspend fun clearOlderThan(threshold: Long)
 }
 
-@Database(entities = [NewsCacheEntity::class], version = 1, exportSchema = false)
+@Database(
+    entities = [NewsCacheEntity::class, ApiCacheEntity::class],
+    version = 2,
+    exportSchema = false,
+)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun newsCacheDao(): NewsCacheDao
+    abstract fun apiCacheDao(): ApiCacheDao
 }

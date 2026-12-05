@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -109,12 +110,7 @@ fun MoreScreen(
             modifier = Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                text = stringResource(R.string.nav_search),
-                style = MaterialTheme.typography.headlineMedium,
-                color = DotaGold,
-                modifier = Modifier.weight(1f),
-            )
+            Spacer(Modifier.weight(1f))
             IconButton(onClick = onOpenWiki) {
                 Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = stringResource(R.string.nav_wiki), tint = DotaCream)
             }

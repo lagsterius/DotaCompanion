@@ -88,16 +88,17 @@ class NewsRepositoryImpl @Inject constructor(
         val body = httpGet(url)
         val parsed = json.decodeFromString(SteamNewsResponse.serializer(), body)
         return parsed.appnews?.newsitems.orEmpty().map {
-            val html = it.contents.orEmpty()
+            val raw = it.contents.orEmpty()
+            val html = raw.takeIf { c -> c.isNotBlank() }?.normalizeNewsHtml()
             NewsArticle(
                 id = "steam-${it.gid}",
-                title = it.title.orEmpty(),
-                summary = html.stripHtml().take(280),
-                contentHtml = html.ifBlank { null },
+                title = NewsContentSanitizer.toPlainText(it.title.orEmpty()).ifBlank { it.title.orEmpty() },
+                summary = raw.stripHtml().take(280).ifBlank { null },
+                contentHtml = html,
                 url = it.url ?: "https://store.steampowered.com/news/app/570",
                 publishedAt = (it.date ?: 0L) * 1000,
                 source = NewsSource.STEAM,
-                imageUrl = html.extractFirstImageUrl(),
+                imageUrl = NewsContentSanitizer.extractFirstImageUrl(raw),
             )
         }
     }
@@ -173,18 +174,19 @@ class NewsRepositoryImpl @Inject constructor(
                     if ((rawName.equals("item", true) || rawName.equals("entry", true)) && inItem) {
                         val articleUrl = link?.trim().orEmpty()
                         if (title != null && articleUrl.isNotBlank()) {
-                            val html = content ?: description
+                            val raw = content ?: description
                             articles += NewsArticle(
                                 id = guid ?: "${source.id}-$articleUrl",
-                                title = title!!.trim(),
-                                summary = html?.stripHtml()?.take(280),
-                                contentHtml = html,
+                                title = NewsContentSanitizer.toPlainText(title!!.trim())
+                                    .ifBlank { title!!.trim() },
+                                summary = raw?.stripHtml()?.take(280)?.ifBlank { null },
+                                contentHtml = raw?.takeIf { it.isNotBlank() }?.normalizeNewsHtml(),
                                 url = articleUrl,
                                 publishedAt = parseDate(pubDate),
                                 source = source,
                                 imageUrl = enclosureUrl
                                     ?: mediaThumb
-                                    ?: html?.extractFirstImageUrl(),
+                                    ?: NewsContentSanitizer.extractFirstImageUrl(raw),
                             )
                         }
                         inItem = false
@@ -230,25 +232,6 @@ class NewsRepositoryImpl @Inject constructor(
         }
         return System.currentTimeMillis()
     }
-}
-
-private fun String.stripHtml(): String =
-    replace(Regex("<[^>]*>"), " ")
-        .replace("&amp;", "&")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace(Regex("\\s+"), " ")
-        .trim()
-
-private fun String.extractFirstImageUrl(): String? {
-    val match = Regex(
-        """<img[^>]+src=["']([^"']+)["']""",
-        RegexOption.IGNORE_CASE,
-    ).find(this)
-    val url = match?.groupValues?.getOrNull(1)?.trim().orEmpty()
-    return url.takeIf { it.startsWith("http") }
 }
 
 private fun String.isImageUrl(): Boolean =

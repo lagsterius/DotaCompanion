@@ -173,20 +173,25 @@ fun MatchDetailScreen(
                         )
                     }
                     item {
-                        StatsHeader()
-                    }
-                    val players = if (teamTab == 0) {
-                        d.players.filter { it.isRadiant }
-                    } else {
-                        d.players.filter { !it.isRadiant }
-                    }
-                    items(players) { p ->
-                        PlayerStatRow(
-                            player = p,
-                            hero = state.heroesById[p.heroId],
-                            onOpenPlayer = onOpenPlayer,
-                            onOpenHero = onOpenHero,
-                        )
+                        com.dotacompanion.ui.components.SwipeableTabs(
+                            pageCount = 2,
+                            selectedPage = teamTab,
+                            onPageChange = { teamTab = it },
+                            modifier = Modifier.height(420.dp),
+                        ) { page ->
+                            val players = d.players.filter { if (page == 0) it.isRadiant else !it.isRadiant }
+                            Column(Modifier.fillMaxWidth()) {
+                                StatsHeader()
+                                players.forEach { p ->
+                                    PlayerStatRow(
+                                        player = p,
+                                        hero = state.heroesById[p.heroId],
+                                        onOpenPlayer = onOpenPlayer,
+                                        onOpenHero = onOpenHero,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }

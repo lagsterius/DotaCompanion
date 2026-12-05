@@ -31,6 +31,7 @@ interface TeamRepository {
 interface PlayerRepository {
     suspend fun searchPlayers(query: String): Result<List<com.dotacompanion.domain.model.PlayerSummary>>
     suspend fun getPlayer(accountId: Long): Result<PlayerDetails>
+    suspend fun getPlayerMatches(accountId: Long, offset: Int, limit: Int = 20): Result<List<com.dotacompanion.domain.model.MatchSummary>>
 }
 
 interface MatchRepository {

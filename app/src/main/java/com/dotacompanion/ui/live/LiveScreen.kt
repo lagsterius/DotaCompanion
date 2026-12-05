@@ -21,7 +21,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -48,7 +47,6 @@ import com.dotacompanion.ui.components.EmptyBox
 import com.dotacompanion.ui.components.ErrorBox
 import com.dotacompanion.ui.components.LoadingBox
 import com.dotacompanion.ui.theme.DotaCream
-import com.dotacompanion.ui.theme.DotaGold
 import com.dotacompanion.ui.theme.DotaMuted
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
@@ -63,7 +61,6 @@ import kotlinx.coroutines.launch
 private val LiveCardBg = Color(0xFF2E2F36)
 private val LiveCardSide = Color(0xFF3A3B44)
 private val LiveOrange = Color(0xFFFF8A3D)
-private val DotaIconRed = Color(0xFFB91C1C)
 
 data class LiveUiState(
     val loading: Boolean = true,
@@ -107,12 +104,6 @@ fun LiveScreen(
     LaunchedEffect(Unit) { viewModel.refresh() }
 
     Column(Modifier.fillMaxSize()) {
-        Text(
-            text = stringResource(R.string.nav_live),
-            style = MaterialTheme.typography.headlineMedium,
-            color = DotaGold,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-        )
         when {
             state.loading && state.games.isEmpty() -> LoadingBox()
             state.error != null && state.games.isEmpty() -> ErrorBox(state.error) { viewModel.refresh() }
@@ -157,18 +148,9 @@ private fun LiveMatchCard(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(22.dp)
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(DotaIconRed),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text("D2", color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                }
-                Spacer(Modifier.width(8.dp))
                 Text(
-                    text = game.leagueName?.take(28) ?: stringResource(R.string.nav_live),
+                    text = game.leagueName?.take(36)
+                        ?: stringResource(R.string.live_match_untitled),
                     color = DotaCream,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 14.sp,

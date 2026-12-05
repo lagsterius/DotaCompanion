@@ -45,6 +45,13 @@ interface OpenDotaApi {
     @GET("players/{id}/recentMatches")
     suspend fun getPlayerRecentMatches(@Path("id") id: Long): List<PlayerMatchDto>
 
+    @GET("players/{id}/matches")
+    suspend fun getPlayerMatches(
+        @Path("id") id: Long,
+        @Query("limit") limit: Int = 20,
+        @Query("offset") offset: Int = 0,
+    ): List<PlayerMatchDto>
+
     @GET("players/{id}/heroes")
     suspend fun getPlayerHeroes(@Path("id") id: Long): List<PlayerHeroDto>
 
@@ -63,6 +70,9 @@ interface OpenDotaApi {
     @GET("proMatches")
     suspend fun getProMatches(): List<ProMatchDto>
 
+    @GET("proPlayers")
+    suspend fun getProPlayers(): List<ProPlayerDto>
+
     @GET("heroStats")
     suspend fun getHeroStats(): List<HeroStatsDto>
 
@@ -78,11 +88,11 @@ interface OpenDotaApi {
     @GET("constants/abilities")
     suspend fun getAbilities(): JsonObject
 
-    @GET("patchnotes")
-    suspend fun getPatchNotesIndex(): JsonElement
+    @GET("constants/patchnotes")
+    suspend fun getPatchNotesConstants(): JsonObject
 
-    @GET("patchnotes")
-    suspend fun getPatchNotes(@Query("patch") patch: String): JsonElement
+    @GET("constants/patch")
+    suspend fun getPatchConstants(): JsonElement
 }
 
 @Serializable
@@ -107,6 +117,8 @@ data class LeagueMatchDto(
     @SerialName("dire_score") val direScore: Int? = null,
     @SerialName("radiant_win") val radiantWin: Boolean? = null,
     @SerialName("league_name") val leagueName: String? = null,
+    @SerialName("series_id") val seriesId: Long? = null,
+    @SerialName("series_type") val seriesType: Int? = null,
 )
 
 @Serializable
@@ -128,6 +140,19 @@ data class TeamPlayerDto(
     @SerialName("is_current_team_member") val isCurrent: Boolean? = null,
     @SerialName("games_played") val gamesPlayed: Int? = null,
     val wins: Int? = null,
+)
+
+@Serializable
+data class ProPlayerDto(
+    @SerialName("account_id") val accountId: Long? = null,
+    val name: String? = null,
+    val personaname: String? = null,
+    val avatarfull: String? = null,
+    val avatar: String? = null,
+    @SerialName("loccountrycode") val countryCode: String? = null,
+    @SerialName("fantasy_role") val fantasyRole: Int? = null,
+    @SerialName("team_id") val teamId: Long? = null,
+    @SerialName("team_name") val teamName: String? = null,
 )
 
 @Serializable

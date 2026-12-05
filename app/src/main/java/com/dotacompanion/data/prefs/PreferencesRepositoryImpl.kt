@@ -79,15 +79,25 @@ class PreferencesRepositoryImpl @Inject constructor(
 
     override suspend fun toggleFavorite(ref: FavoriteRef) {
         context.dataStore.edit { prefs ->
-            val current = prefs[Keys.favoriteItems].orEmpty().toMutableSet()
+            val modern = prefs[Keys.favoriteItems].orEmpty().toMutableSet()
+            val legacyTeams = prefs[Keys.favorites].orEmpty().toMutableSet()
             val key = ref.storageKey
-            if (key in current) current.remove(key) else current.add(key)
-            prefs[Keys.favoriteItems] = current
-            // keep legacy team set in sync for notifications worker
-            if (ref.type == com.dotacompanion.domain.model.FavoriteType.TEAM) {
-                val teams = prefs[Keys.favorites].orEmpty().toMutableSet()
-                if (ref.id in teams) teams.remove(ref.id) else teams.add(ref.id)
-                prefs[Keys.favorites] = teams
+            val isTeam = ref.type == com.dotacompanion.domain.model.FavoriteType.TEAM
+            // Presence must match the merged favorites Flow (modern ∪ legacy teams).
+            val currentlyFavorite = key in modern || (isTeam && ref.id in legacyTeams)
+
+            if (currentlyFavorite) {
+                modern.remove(key)
+                if (isTeam) legacyTeams.remove(ref.id)
+            } else {
+                modern.add(key)
+                if (isTeam) legacyTeams.add(ref.id)
+            }
+
+            // Assign fresh immutable sets so DataStore always persists the change.
+            prefs[Keys.favoriteItems] = modern.toSet()
+            if (isTeam) {
+                prefs[Keys.favorites] = legacyTeams.toSet()
             }
         }
     }

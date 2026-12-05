@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.hilt.work.HiltWorkerFactory
 import androidx.work.Configuration
 import com.dotacompanion.domain.repository.PreferencesRepository
+import com.dotacompanion.work.CacheRefreshWorker
 import com.dotacompanion.work.LiveMatchWorker
 import dagger.hilt.android.HiltAndroidApp
 import javax.inject.Inject
@@ -28,6 +29,7 @@ class DotaCompanionApp : Application(), Configuration.Provider {
 
     override fun onCreate() {
         super.onCreate()
+        CacheRefreshWorker.enqueue(this)
         appScope.launch {
             val enabled = preferencesRepository.notificationsEnabled.first()
             val interval = preferencesRepository.pollIntervalMinutes.first()

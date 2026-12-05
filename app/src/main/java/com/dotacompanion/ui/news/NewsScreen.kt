@@ -118,12 +118,6 @@ fun NewsScreen(viewModel: NewsViewModel = hiltViewModel()) {
     }
 
     Column(Modifier.fillMaxSize()) {
-        Text(
-            text = stringResource(R.string.nav_news),
-            style = MaterialTheme.typography.headlineMedium,
-            color = DotaGold,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-        )
         when {
             state.loading -> LoadingBox()
             state.error != null -> ErrorBox(state.error) { viewModel.refresh() }

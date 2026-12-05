@@ -8,6 +8,7 @@ import com.dotacompanion.domain.model.LiveGame
 import com.dotacompanion.domain.model.LivePlayer
 import com.dotacompanion.domain.model.MatchDetails
 import com.dotacompanion.domain.model.MatchPlayer
+import com.dotacompanion.domain.model.MatchLifecycle
 import com.dotacompanion.domain.model.MatchSummary
 import com.dotacompanion.domain.model.PeerStat
 import com.dotacompanion.domain.model.PlayerSummary
@@ -43,9 +44,29 @@ fun TeamDto.toSummary(): TeamSummary = TeamSummary(
 
 fun TeamPlayerDto.toSummary(): PlayerSummary = PlayerSummary(
     accountId = accountId ?: 0L,
-    name = name ?: "Player ${accountId}",
-    isCurrent = isCurrent ?: true,
+    name = name?.takeIf { it.isNotBlank() } ?: "Player ${accountId}",
+    isCurrent = isCurrent == true,
+    gamesPlayed = gamesPlayed,
+    wins = wins,
 )
+
+fun fantasyRoleLabel(role: Int?): String? = when (role) {
+    1 -> "Carry"
+    2 -> "Mid"
+    3 -> "Offlane"
+    4 -> "Support"
+    5 -> "Hard Support"
+    else -> null
+}
+
+/** Same display name rules as the player detail card. */
+fun playerDisplayName(
+    officialName: String?,
+    personaname: String?,
+    fallback: String,
+): String = officialName?.takeIf { it.isNotBlank() }
+    ?: personaname?.takeIf { it.isNotBlank() }
+    ?: fallback
 
 fun TeamMatchDto.toSummary(teamName: String): MatchSummary {
     val isRadiant = radiant == true
@@ -62,7 +83,7 @@ fun TeamMatchDto.toSummary(teamName: String): MatchSummary {
     )
 }
 
-fun LeagueMatchDto.toSummary(): MatchSummary = MatchSummary(
+fun LeagueMatchDto.toSummary(lifecycle: MatchLifecycle = MatchLifecycle.PAST): MatchSummary = MatchSummary(
     matchId = matchId ?: 0L,
     radiantName = radiantName,
     direName = direName,
@@ -72,6 +93,7 @@ fun LeagueMatchDto.toSummary(): MatchSummary = MatchSummary(
     duration = duration,
     startTime = startTime,
     leagueName = leagueName,
+    lifecycle = lifecycle,
 )
 
 fun TeamHeroDto.toStat(): HeroStat = HeroStat(
@@ -84,7 +106,7 @@ fun PlayerDto.toSummary(): PlayerSummary {
     val p = profile
     return PlayerSummary(
         accountId = p?.accountId ?: 0L,
-        name = p?.name ?: p?.personaname ?: "Player",
+        name = playerDisplayName(p?.name, p?.personaname, "Player"),
         avatarUrl = p?.avatarfull,
         personaname = p?.personaname,
         countryCode = p?.countryCode,
@@ -237,27 +259,41 @@ fun HeroStatsDto.toHero(): Hero {
 }
 
 fun JsonObject.toGameItems(): List<GameItem> = entries.mapNotNull { (key, value) ->
-    val obj = value as? JsonObject ?: return@mapNotNull null
-    val id = obj["id"]?.jsonPrimitive?.intOrNull ?: return@mapNotNull null
-    val name = obj["dname"]?.jsonPrimitive?.contentOrNull ?: key
-    val cost = obj["cost"]?.jsonPrimitive?.intOrNull
-    val img = obj["img"]?.jsonPrimitive?.contentOrNull?.let {
-        if (it.startsWith("http")) it else CDN + it
-    }
-    val notes = obj["notes"]?.jsonPrimitive?.contentOrNull
-    val hints = obj["hint"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty()
-    val components = obj["components"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull }
-    val created = obj["created"]?.jsonPrimitive?.booleanOrNull
-    if (created == false && cost == null && name == key) return@mapNotNull null
-    GameItem(
-        id = id,
-        key = key,
-        name = name,
-        cost = cost,
-        hint = hints,
-        img = img,
-        notes = notes,
-        components = components,
-    )
+    runCatching {
+        val obj = value as? JsonObject ?: return@mapNotNull null
+        val id = obj["id"]?.jsonPrimitive?.intOrNull ?: return@mapNotNull null
+        val name = obj["dname"]?.jsonPrimitive?.contentOrNull ?: key
+        val cost = obj["cost"]?.jsonPrimitive?.intOrNull
+        val img = obj["img"]?.jsonPrimitive?.contentOrNull?.let {
+            if (it.startsWith("http")) it else CDN + it
+        }
+        val notesEl = obj["notes"]
+        val notes = when (notesEl) {
+            is kotlinx.serialization.json.JsonPrimitive -> notesEl.contentOrNull
+            is kotlinx.serialization.json.JsonArray -> notesEl.mapNotNull { it.jsonPrimitive.contentOrNull }
+                .joinToString("\n")
+                .ifBlank { null }
+            else -> null
+        }
+        val hints = (obj["hint"] as? kotlinx.serialization.json.JsonArray)
+            ?.mapNotNull { it.jsonPrimitive.contentOrNull }
+            .orEmpty()
+        val components = (obj["components"] as? kotlinx.serialization.json.JsonArray)
+            ?.mapNotNull { it.jsonPrimitive.contentOrNull }
+        val created = obj["created"]?.jsonPrimitive?.booleanOrNull
+        if (created == false && cost == null && name == key) return@mapNotNull null
+        // Skip recipe/hidden stubs without a display name.
+        if (name.isBlank() || name == key && cost == null) return@mapNotNull null
+        GameItem(
+            id = id,
+            key = key,
+            name = name,
+            cost = cost,
+            hint = hints,
+            img = img,
+            notes = notes,
+            components = components,
+        )
+    }.getOrNull()
 }.sortedBy { it.name }
 
