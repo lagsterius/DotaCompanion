@@ -222,7 +222,7 @@ class LiveMatchWorker @AssistedInject constructor(
             requestCode = notifyId,
         )
         val notification = NotificationCompat.Builder(applicationContext, channel)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(title)
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
