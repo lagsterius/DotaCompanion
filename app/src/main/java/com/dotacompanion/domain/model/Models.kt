@@ -102,6 +102,12 @@ data class MatchDetails(
     val summary: MatchSummary,
     val radiantTeamId: Long? = null,
     val direTeamId: Long? = null,
+    val radiantLogoUrl: String? = null,
+    val direLogoUrl: String? = null,
+    val leagueName: String? = null,
+    val radiantNetWorth: Int? = null,
+    val direNetWorth: Int? = null,
+    val bans: List<Int> = emptyList(),
     val players: List<MatchPlayer> = emptyList(),
 )
 
@@ -109,9 +115,12 @@ data class MatchPlayer(
     val accountId: Long?,
     val personaname: String?,
     val heroId: Int,
+    val level: Int? = null,
     val kills: Int,
     val deaths: Int,
     val assists: Int,
+    val lastHits: Int? = null,
+    val denies: Int? = null,
     val netWorth: Int?,
     val goldPerMin: Int?,
     val xpPerMin: Int?,
@@ -197,6 +206,14 @@ data class Hero(
     val moveSpeed: Int? = null,
     val winRate: Double? = null,
     val pickRate: Double? = null,
+    val abilities: List<HeroAbility> = emptyList(),
+)
+
+data class HeroAbility(
+    val key: String,
+    val name: String,
+    val description: String?,
+    val img: String?,
 )
 
 data class GameItem(

@@ -7,6 +7,16 @@
     <string name="nav_wiki">Wiki</string>
     <string name="nav_more">More</string>
     <string name="nav_search">Search</string>
+    <string name="nav_favorites">Favorites</string>
+    <string name="match_stats_title">Match statistics</string>
+    <string name="bans">Bans</string>
+    <string name="players_of">Players %1$s</string>
+    <string name="col_hero">Hero</string>
+    <string name="col_player">Player</string>
+    <string name="col_kda">K/D/A</string>
+    <string name="col_nw">NW</string>
+    <string name="col_lh_dn">LH/DN</string>
+    <string name="kills_label">Kills</string>
     <string name="tab_past">Past</string>
     <string name="tab_running">Live</string>
     <string name="tab_upcoming">Upcoming</string>

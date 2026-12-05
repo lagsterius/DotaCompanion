@@ -7,6 +7,16 @@
     <string name="nav_wiki">Вики</string>
     <string name="nav_more">Ещё</string>
     <string name="nav_search">Поиск</string>
+    <string name="nav_favorites">Избранное</string>
+    <string name="match_stats_title">Статистика матча</string>
+    <string name="bans">Баны</string>
+    <string name="players_of">Игроки %1$s</string>
+    <string name="col_hero">Герой</string>
+    <string name="col_player">Игрок</string>
+    <string name="col_kda">У/С/П</string>
+    <string name="col_nw">ОЦ</string>
+    <string name="col_lh_dn">Д/Н</string>
+    <string name="kills_label">Убийства</string>
     <string name="tab_past">Прошедшие</string>
     <string name="tab_running">Текущие</string>
     <string name="tab_upcoming">Будущие</string>

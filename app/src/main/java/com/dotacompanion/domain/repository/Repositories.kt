@@ -53,12 +53,14 @@ interface WikiRepository {
 interface PreferencesRepository {
     val enabledNewsSources: Flow<Set<NewsSource>>
     val favoriteTeamIds: Flow<Set<Long>>
+    val favorites: Flow<Set<com.dotacompanion.domain.model.FavoriteRef>>
     val notificationsEnabled: Flow<Boolean>
     val pollIntervalMinutes: Flow<Int>
     val languageTag: Flow<String>
 
     suspend fun setNewsSourceEnabled(source: NewsSource, enabled: Boolean)
     suspend fun toggleFavoriteTeam(teamId: Long)
+    suspend fun toggleFavorite(ref: com.dotacompanion.domain.model.FavoriteRef)
     suspend fun setNotificationsEnabled(enabled: Boolean)
     suspend fun setPollIntervalMinutes(minutes: Int)
     suspend fun setLanguageTag(tag: String)

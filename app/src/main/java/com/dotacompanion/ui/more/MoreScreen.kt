@@ -13,6 +13,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -98,6 +99,7 @@ fun MoreScreen(
     onOpenTeam: (Long) -> Unit,
     onOpenPlayer: (Long) -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenWiki: () -> Unit,
     viewModel: SearchViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -113,6 +115,9 @@ fun MoreScreen(
                 color = DotaGold,
                 modifier = Modifier.weight(1f),
             )
+            IconButton(onClick = onOpenWiki) {
+                Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = stringResource(R.string.nav_wiki), tint = DotaCream)
+            }
             IconButton(onClick = onOpenSettings) {
                 Icon(Icons.Filled.Settings, contentDescription = stringResource(R.string.settings), tint = DotaCream)
             }

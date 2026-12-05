@@ -4,26 +4,30 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.TabRowDefaults
 import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -48,7 +52,6 @@ import com.dotacompanion.ui.components.DotaPanel
 import com.dotacompanion.ui.components.EmptyBox
 import com.dotacompanion.ui.components.ErrorBox
 import com.dotacompanion.ui.components.LoadingBox
-import com.dotacompanion.ui.components.MetaRow
 import com.dotacompanion.ui.components.SectionTitle
 import com.dotacompanion.ui.theme.DotaCream
 import com.dotacompanion.ui.theme.DotaGold
@@ -118,11 +121,15 @@ class WikiViewModel @Inject constructor(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun WikiScreen(viewModel: WikiViewModel = hiltViewModel()) {
+fun WikiScreen(
+    onOpenHero: (Int) -> Unit,
+    onBack: (() -> Unit)? = null,
+    viewModel: WikiViewModel = hiltViewModel(),
+) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     var tab by rememberSaveable { mutableIntStateOf(0) }
-    var selectedHero by rememberSaveable { mutableStateOf<Int?>(null) }
 
     LaunchedEffect(tab) {
         when (tab) {
@@ -133,12 +140,24 @@ fun WikiScreen(viewModel: WikiViewModel = hiltViewModel()) {
     }
 
     Column(Modifier.fillMaxSize()) {
-        Text(
-            text = stringResource(R.string.nav_wiki),
-            style = MaterialTheme.typography.headlineMedium,
-            color = DotaGold,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-        )
+        if (onBack != null) {
+            TopAppBar(
+                title = { Text(stringResource(R.string.nav_wiki)) },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, null, tint = DotaCream)
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
+            )
+        } else {
+            Text(
+                text = stringResource(R.string.nav_wiki),
+                style = MaterialTheme.typography.headlineMedium,
+                color = DotaGold,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            )
+        }
         TabRow(
             selectedTabIndex = tab,
             containerColor = Color.Transparent,
@@ -157,7 +176,6 @@ fun WikiScreen(viewModel: WikiViewModel = hiltViewModel()) {
                     selected = tab == i,
                     onClick = {
                         tab = i
-                        selectedHero = null
                         viewModel.clearPatch()
                     },
                     text = { Text(stringResource(res)) },
@@ -177,17 +195,13 @@ fun WikiScreen(viewModel: WikiViewModel = hiltViewModel()) {
                 }
             }
             state.selectedPatch != null -> PatchDetail(state.selectedPatch!!) { viewModel.clearPatch() }
-            selectedHero != null -> {
-                val hero = state.heroes.find { it.id == selectedHero }
-                if (hero != null) HeroDetail(hero) { selectedHero = null } else EmptyBox()
-            }
             tab == 0 && state.heroes.isEmpty() -> EmptyBox()
             tab == 0 -> LazyColumn(
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 items(state.heroes, key = { it.id }) { hero ->
-                    DotaPanel(onClick = { selectedHero = hero.id }) {
+                    DotaPanel(onClick = { onOpenHero(hero.id) }) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             AsyncImage(
                                 model = hero.img,
@@ -244,24 +258,6 @@ fun WikiScreen(viewModel: WikiViewModel = hiltViewModel()) {
                         )
                     }
                 }
-            }
-        }
-    }
-}
-
-@Composable
-private fun HeroDetail(hero: Hero, onBack: () -> Unit) {
-    LazyColumn(contentPadding = PaddingValues(16.dp)) {
-        item {
-            DotaPanel(onClick = onBack) {
-                Text("← ${hero.localizedName}", color = DotaGold, style = MaterialTheme.typography.titleLarge)
-                Spacer(Modifier.height(8.dp))
-                AsyncImage(model = hero.img, contentDescription = null, modifier = Modifier.fillMaxWidth().height(140.dp))
-                Spacer(Modifier.height(8.dp))
-                MetaRow(stringResource(R.string.attributes), hero.primaryAttr ?: "—")
-                MetaRow("STR / AGI / INT", "${hero.baseStr} / ${hero.baseAgi} / ${hero.baseInt}")
-                MetaRow(stringResource(R.string.win_rate), hero.winRate?.let { "%.1f%%".format(it * 100) } ?: "—")
-                Text(hero.roles.joinToString(", "), color = DotaMuted)
             }
         }
     }

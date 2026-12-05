@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -28,6 +27,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -37,9 +37,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import coil.compose.AsyncImage
 import com.dotacompanion.R
+import com.dotacompanion.domain.model.Hero
 import com.dotacompanion.domain.model.TeamDetails
 import com.dotacompanion.domain.repository.PreferencesRepository
 import com.dotacompanion.domain.repository.TeamRepository
+import com.dotacompanion.domain.repository.WikiRepository
 import com.dotacompanion.ui.components.DotaPanel
 import com.dotacompanion.ui.components.EmptyBox
 import com.dotacompanion.ui.components.ErrorBox
@@ -64,12 +66,14 @@ import kotlinx.coroutines.launch
 data class TeamUiState(
     val loading: Boolean = true,
     val details: TeamDetails? = null,
+    val heroesById: Map<Int, Hero> = emptyMap(),
     val error: Throwable? = null,
 )
 
 @HiltViewModel
 class TeamDetailViewModel @Inject constructor(
     private val teamRepository: TeamRepository,
+    private val wikiRepository: WikiRepository,
     private val preferencesRepository: PreferencesRepository,
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
@@ -88,8 +92,13 @@ class TeamDetailViewModel @Inject constructor(
     fun refresh() {
         viewModelScope.launch {
             _state.update { it.copy(loading = true, error = null) }
+            val heroes = wikiRepository.getHeroes().getOrDefault(emptyList()).associateBy { it.id }
             teamRepository.getTeam(teamId)
-                .onSuccess { d -> _state.update { it.copy(loading = false, details = d) } }
+                .onSuccess { d ->
+                    _state.update {
+                        it.copy(loading = false, details = d, heroesById = heroes)
+                    }
+                }
                 .onFailure { e -> _state.update { it.copy(loading = false, error = e) } }
         }
     }
@@ -105,6 +114,7 @@ fun TeamDetailScreen(
     onBack: () -> Unit,
     onOpenPlayer: (Long) -> Unit,
     onOpenMatch: (Long) -> Unit,
+    onOpenHero: (Int) -> Unit,
     viewModel: TeamDetailViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -171,12 +181,28 @@ fun TeamDetailScreen(
                     }
                     if (d.heroes.isNotEmpty()) {
                         item { SectionTitle(stringResource(R.string.heroes)) }
-                        items(d.heroes) { hero ->
-                            DotaPanel {
-                                Text(
-                                    "Hero #${hero.heroId}: ${hero.wins}/${hero.games} (${formatWinRate(hero.wins, hero.games - hero.wins)})",
-                                    color = DotaCream,
-                                )
+                        items(d.heroes) { heroStat ->
+                            val hero = state.heroesById[heroStat.heroId]
+                            DotaPanel(onClick = { onOpenHero(heroStat.heroId) }) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    AsyncImage(
+                                        model = hero?.img ?: hero?.icon,
+                                        contentDescription = hero?.localizedName,
+                                        modifier = Modifier.size(44.dp).clip(RoundedCornerShape(4.dp)),
+                                        contentScale = ContentScale.Crop,
+                                    )
+                                    Column(Modifier.padding(start = 12.dp)) {
+                                        Text(
+                                            hero?.localizedName ?: "Hero #${heroStat.heroId}",
+                                            color = DotaCream,
+                                            style = MaterialTheme.typography.titleMedium,
+                                        )
+                                        Text(
+                                            "${heroStat.wins}/${heroStat.games} (${formatWinRate(heroStat.wins, heroStat.games - heroStat.wins)})",
+                                            color = DotaMuted,
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

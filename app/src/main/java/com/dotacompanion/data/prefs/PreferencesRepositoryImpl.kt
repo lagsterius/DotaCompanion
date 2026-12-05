@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.dotacompanion.domain.model.FavoriteRef
 import com.dotacompanion.domain.model.NewsSource
 import com.dotacompanion.domain.repository.PreferencesRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -24,7 +25,8 @@ class PreferencesRepositoryImpl @Inject constructor(
 
     private object Keys {
         val newsSources = stringSetPreferencesKey("news_sources")
-        val favorites = stringSetPreferencesKey("favorite_teams")
+        val favorites = stringSetPreferencesKey("favorite_teams") // legacy team ids
+        val favoriteItems = stringSetPreferencesKey("favorite_items")
         val notifications = booleanPreferencesKey("notifications_enabled")
         val pollInterval = intPreferencesKey("poll_interval_min")
         val language = stringPreferencesKey("language_tag")
@@ -39,9 +41,20 @@ class PreferencesRepositoryImpl @Inject constructor(
                 .ifEmpty { NewsSource.entries.toSet() }
         }
 
-    override val favoriteTeamIds: Flow<Set<Long>> =
+    override val favorites: Flow<Set<FavoriteRef>> =
         context.dataStore.data.map { prefs ->
-            prefs[Keys.favorites].orEmpty().mapNotNull { it.toLongOrNull() }.toSet()
+            val modern = prefs[Keys.favoriteItems].orEmpty().mapNotNull { FavoriteRef.parse(it) }
+            val legacy = prefs[Keys.favorites].orEmpty().mapNotNull {
+                it.toLongOrNull()?.let { id -> FavoriteRef.team(id) }
+            }
+            (modern + legacy).toSet()
+        }
+
+    override val favoriteTeamIds: Flow<Set<Long>> =
+        favorites.map { refs ->
+            refs.filter { it.type == com.dotacompanion.domain.model.FavoriteType.TEAM }
+                .mapNotNull { it.id.toLongOrNull() }
+                .toSet()
         }
 
     override val notificationsEnabled: Flow<Boolean> =
@@ -61,10 +74,21 @@ class PreferencesRepositoryImpl @Inject constructor(
     }
 
     override suspend fun toggleFavoriteTeam(teamId: Long) {
+        toggleFavorite(FavoriteRef.team(teamId))
+    }
+
+    override suspend fun toggleFavorite(ref: FavoriteRef) {
         context.dataStore.edit { prefs ->
-            val key = teamId.toString()
-            val current = prefs[Keys.favorites].orEmpty()
-            prefs[Keys.favorites] = if (key in current) current - key else current + key
+            val current = prefs[Keys.favoriteItems].orEmpty().toMutableSet()
+            val key = ref.storageKey
+            if (key in current) current.remove(key) else current.add(key)
+            prefs[Keys.favoriteItems] = current
+            // keep legacy team set in sync for notifications worker
+            if (ref.type == com.dotacompanion.domain.model.FavoriteType.TEAM) {
+                val teams = prefs[Keys.favorites].orEmpty().toMutableSet()
+                if (ref.id in teams) teams.remove(ref.id) else teams.add(ref.id)
+                prefs[Keys.favorites] = teams
+            }
         }
     }
 

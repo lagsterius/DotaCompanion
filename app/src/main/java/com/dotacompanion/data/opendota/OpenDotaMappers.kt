@@ -120,6 +120,9 @@ fun PeerDto.toStat(): PeerStat = PeerStat(
 fun MatchDto.toDetails(): MatchDetails {
     val radiant = radiantName ?: radiantTeam?.name
     val dire = direName ?: direTeam?.name
+    val radiantId = radiantTeamId ?: radiantTeam?.teamId
+    val direId = direTeamId ?: direTeam?.teamId
+    val mappedPlayers = players.map { it.toMatchPlayer() }
     return MatchDetails(
         summary = MatchSummary(
             matchId = matchId ?: 0L,
@@ -130,10 +133,17 @@ fun MatchDto.toDetails(): MatchDetails {
             radiantWin = radiantWin,
             duration = duration,
             startTime = startTime,
+            leagueName = league?.name,
         ),
-        radiantTeamId = radiantTeamId ?: radiantTeam?.teamId,
-        direTeamId = direTeamId ?: direTeam?.teamId,
-        players = players.map { it.toMatchPlayer() },
+        radiantTeamId = radiantId,
+        direTeamId = direId,
+        radiantLogoUrl = teamLogoUrl(radiantId, null),
+        direLogoUrl = teamLogoUrl(direId, null),
+        leagueName = league?.name,
+        radiantNetWorth = mappedPlayers.filter { it.isRadiant }.sumOf { it.netWorth ?: 0 },
+        direNetWorth = mappedPlayers.filter { !it.isRadiant }.sumOf { it.netWorth ?: 0 },
+        bans = picksBans.filter { it.isPick == false }.mapNotNull { it.heroId },
+        players = mappedPlayers,
     )
 }
 
@@ -143,9 +153,12 @@ fun MatchPlayerDto.toMatchPlayer(): MatchPlayer {
         accountId = accountId,
         personaname = personaname,
         heroId = heroId ?: 0,
+        level = level,
         kills = kills ?: 0,
         deaths = deaths ?: 0,
         assists = assists ?: 0,
+        lastHits = lastHits,
+        denies = denies,
         netWorth = netWorth,
         goldPerMin = goldPerMin,
         xpPerMin = xpPerMin,

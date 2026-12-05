@@ -72,6 +72,12 @@ interface OpenDotaApi {
     @GET("constants/items")
     suspend fun getItemConstants(): JsonObject
 
+    @GET("constants/hero_abilities")
+    suspend fun getHeroAbilities(): JsonObject
+
+    @GET("constants/abilities")
+    suspend fun getAbilities(): JsonObject
+
     @GET("patchnotes")
     suspend fun getPatchNotesIndex(): JsonElement
 
@@ -216,7 +222,24 @@ data class MatchDto(
     @SerialName("dire_name") val direName: String? = null,
     @SerialName("radiant_team_id") val radiantTeamId: Long? = null,
     @SerialName("dire_team_id") val direTeamId: Long? = null,
+    @SerialName("leagueid") val leagueId: Int? = null,
+    @SerialName("league") val league: LeagueRefDto? = null,
+    @SerialName("picks_bans") val picksBans: List<PickBanDto> = emptyList(),
     val players: List<MatchPlayerDto> = emptyList(),
+)
+
+@Serializable
+data class LeagueRefDto(
+    val name: String? = null,
+    @SerialName("leagueid") val leagueId: Int? = null,
+)
+
+@Serializable
+data class PickBanDto(
+    @SerialName("is_pick") val isPick: Boolean? = null,
+    @SerialName("hero_id") val heroId: Int? = null,
+    val team: Int? = null,
+    val order: Int? = null,
 )
 
 @Serializable
@@ -230,9 +253,12 @@ data class MatchPlayerDto(
     @SerialName("account_id") val accountId: Long? = null,
     val personaname: String? = null,
     @SerialName("hero_id") val heroId: Int? = null,
+    val level: Int? = null,
     val kills: Int? = null,
     val deaths: Int? = null,
     val assists: Int? = null,
+    @SerialName("last_hits") val lastHits: Int? = null,
+    val denies: Int? = null,
     @SerialName("net_worth") val netWorth: Int? = null,
     @SerialName("gold_per_min") val goldPerMin: Int? = null,
     @SerialName("xp_per_min") val xpPerMin: Int? = null,

@@ -3,11 +3,11 @@ package com.dotacompanion.ui.navigation
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Newspaper
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -28,7 +28,10 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.dotacompanion.R
 import com.dotacompanion.ui.components.DotaScaffoldBackground
+import com.dotacompanion.ui.favorites.FavoritesScreen
+import com.dotacompanion.ui.heroes.HeroDetailScreen
 import com.dotacompanion.ui.live.LiveScreen
+import com.dotacompanion.ui.matches.MatchDetailScreen
 import com.dotacompanion.ui.more.MoreScreen
 import com.dotacompanion.ui.news.NewsScreen
 import com.dotacompanion.ui.players.PlayerDetailScreen
@@ -41,7 +44,6 @@ import com.dotacompanion.ui.theme.DotaMuted
 import com.dotacompanion.ui.tournaments.TournamentDetailScreen
 import com.dotacompanion.ui.tournaments.TournamentsScreen
 import com.dotacompanion.ui.wiki.WikiScreen
-import com.dotacompanion.ui.matches.MatchDetailScreen
 
 sealed class Dest(
     val route: String,
@@ -51,8 +53,9 @@ sealed class Dest(
     data object Tournaments : Dest("tournaments", R.string.nav_tournaments, Icons.Filled.EmojiEvents)
     data object Live : Dest("live", R.string.nav_live, Icons.Filled.LiveTv)
     data object News : Dest("news", R.string.nav_news, Icons.Filled.Newspaper)
-    data object Wiki : Dest("wiki", R.string.nav_wiki, Icons.AutoMirrored.Filled.MenuBook)
+    data object Favorites : Dest("favorites", R.string.nav_favorites, Icons.Filled.Star)
     data object Search : Dest("search", R.string.nav_search, Icons.Filled.Search)
+    data object Wiki : Dest("wiki")
     data object Settings : Dest("settings")
     data object TournamentDetail : Dest("tournament/{id}") {
         fun create(id: String) = "tournament/$id"
@@ -66,13 +69,16 @@ sealed class Dest(
     data object MatchDetail : Dest("match/{id}") {
         fun create(id: Long) = "match/$id"
     }
+    data object HeroDetail : Dest("hero/{id}") {
+        fun create(id: Int) = "hero/$id"
+    }
 }
 
 private val bottomItems = listOf(
     Dest.Tournaments,
     Dest.Live,
     Dest.News,
-    Dest.Wiki,
+    Dest.Favorites,
     Dest.Search,
 )
 
@@ -150,14 +156,26 @@ fun DotaAppNav() {
                 composable(Dest.News.route) {
                     NewsScreen()
                 }
+                composable(Dest.Favorites.route) {
+                    FavoritesScreen(
+                        onOpenTeam = { navController.navigate(Dest.TeamDetail.create(it)) },
+                        onOpenPlayer = { navController.navigate(Dest.PlayerDetail.create(it)) },
+                        onOpenTournament = { navController.navigate(Dest.TournamentDetail.create(it)) },
+                        onOpenHero = { navController.navigate(Dest.HeroDetail.create(it)) },
+                    )
+                }
                 composable(Dest.Wiki.route) {
-                    WikiScreen()
+                    WikiScreen(
+                        onOpenHero = { navController.navigate(Dest.HeroDetail.create(it)) },
+                        onBack = { navController.popBackStack() },
+                    )
                 }
                 composable(Dest.Search.route) {
                     MoreScreen(
                         onOpenTeam = { navController.navigate(Dest.TeamDetail.create(it)) },
                         onOpenPlayer = { navController.navigate(Dest.PlayerDetail.create(it)) },
                         onOpenSettings = { navController.navigate(Dest.Settings.route) },
+                        onOpenWiki = { navController.navigate(Dest.Wiki.route) },
                     )
                 }
                 composable(Dest.Settings.route) {
@@ -171,6 +189,7 @@ fun DotaAppNav() {
                         onBack = { navController.popBackStack() },
                         onOpenPlayer = { navController.navigate(Dest.PlayerDetail.create(it)) },
                         onOpenMatch = { navController.navigate(Dest.MatchDetail.create(it)) },
+                        onOpenHero = { navController.navigate(Dest.HeroDetail.create(it)) },
                     )
                 }
                 composable(
@@ -181,6 +200,7 @@ fun DotaAppNav() {
                         onBack = { navController.popBackStack() },
                         onOpenMatch = { navController.navigate(Dest.MatchDetail.create(it)) },
                         onOpenPlayer = { navController.navigate(Dest.PlayerDetail.create(it)) },
+                        onOpenHero = { navController.navigate(Dest.HeroDetail.create(it)) },
                     )
                 }
                 composable(
@@ -191,7 +211,14 @@ fun DotaAppNav() {
                         onBack = { navController.popBackStack() },
                         onOpenPlayer = { navController.navigate(Dest.PlayerDetail.create(it)) },
                         onOpenTeam = { navController.navigate(Dest.TeamDetail.create(it)) },
+                        onOpenHero = { navController.navigate(Dest.HeroDetail.create(it)) },
                     )
+                }
+                composable(
+                    Dest.HeroDetail.route,
+                    arguments = listOf(navArgument("id") { type = NavType.IntType }),
+                ) {
+                    HeroDetailScreen(onBack = { navController.popBackStack() })
                 }
             }
         }

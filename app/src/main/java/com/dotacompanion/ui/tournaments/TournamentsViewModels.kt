@@ -1,17 +1,28 @@
 package com.dotacompanion.ui.tournaments
 
+import android.content.Context
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.dotacompanion.data.opendota.teamLogoUrl
+import com.dotacompanion.data.translate.TournamentNameTranslator
+import com.dotacompanion.domain.model.FavoriteRef
 import com.dotacompanion.domain.model.Tournament
 import com.dotacompanion.domain.model.TournamentDetails
 import com.dotacompanion.domain.model.TournamentStatus
+import com.dotacompanion.domain.repository.PreferencesRepository
 import com.dotacompanion.domain.repository.TournamentRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
+import java.util.Locale
 import javax.inject.Inject
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -25,6 +36,9 @@ data class TournamentsUiState(
 @HiltViewModel
 class TournamentsViewModel @Inject constructor(
     private val repository: TournamentRepository,
+    private val translator: TournamentNameTranslator,
+    private val preferencesRepository: PreferencesRepository,
+    @ApplicationContext private val context: Context,
 ) : ViewModel() {
     private val _state = MutableStateFlow(TournamentsUiState(usingLiquipedia = repository.isUsingLiquipedia()))
     val state: StateFlow<TournamentsUiState> = _state.asStateFlow()
@@ -32,9 +46,24 @@ class TournamentsViewModel @Inject constructor(
     fun load(status: TournamentStatus) {
         viewModelScope.launch {
             _state.update { it.copy(loading = true, error = null, usingLiquipedia = repository.isUsingLiquipedia()) }
+            val locale = resolveLocale()
             repository.getTournaments(status)
-                .onSuccess { list -> _state.update { it.copy(loading = false, items = list, error = null) } }
+                .onSuccess { list ->
+                    val localized = list.map { t ->
+                        t.copy(name = translator.localize(t.name, locale))
+                    }
+                    _state.update { it.copy(loading = false, items = localized, error = null) }
+                }
                 .onFailure { e -> _state.update { it.copy(loading = false, error = e) } }
+        }
+    }
+
+    private suspend fun resolveLocale(): Locale {
+        val tag = preferencesRepository.languageTag.first()
+        return when (tag) {
+            "ru" -> Locale.forLanguageTag("ru")
+            "en" -> Locale.ENGLISH
+            else -> context.resources.configuration.locales[0] ?: Locale.getDefault()
         }
     }
 }
@@ -48,11 +77,18 @@ data class TournamentDetailUiState(
 @HiltViewModel
 class TournamentDetailViewModel @Inject constructor(
     private val repository: TournamentRepository,
+    private val translator: TournamentNameTranslator,
+    private val preferencesRepository: PreferencesRepository,
+    @ApplicationContext private val context: Context,
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
     private val id: String = checkNotNull(savedStateHandle["id"])
     private val _state = MutableStateFlow(TournamentDetailUiState())
     val state: StateFlow<TournamentDetailUiState> = _state.asStateFlow()
+
+    val isFavorite = preferencesRepository.favorites
+        .map { refs -> refs.any { it.type == com.dotacompanion.domain.model.FavoriteType.TOURNAMENT && it.id == id } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
 
     init {
         refresh()
@@ -61,9 +97,33 @@ class TournamentDetailViewModel @Inject constructor(
     fun refresh() {
         viewModelScope.launch {
             _state.update { it.copy(loading = true, error = null) }
+            val locale = when (preferencesRepository.languageTag.first()) {
+                "ru" -> Locale.forLanguageTag("ru")
+                "en" -> Locale.ENGLISH
+                else -> context.resources.configuration.locales[0] ?: Locale.getDefault()
+            }
             repository.getTournamentDetails(id)
-                .onSuccess { d -> _state.update { it.copy(loading = false, details = d) } }
+                .onSuccess { d ->
+                    val teams = d.teams.map { team ->
+                        if (team.logoUrl.isNullOrBlank() && team.id != 0L) {
+                            team.copy(logoUrl = teamLogoUrl(team.id, null))
+                        } else team
+                    }
+                    val localized = d.copy(
+                        tournament = d.tournament.copy(
+                            name = translator.localize(d.tournament.name, locale),
+                        ),
+                        teams = teams,
+                    )
+                    _state.update { it.copy(loading = false, details = localized) }
+                }
                 .onFailure { e -> _state.update { it.copy(loading = false, error = e) } }
+        }
+    }
+
+    fun toggleFavorite() {
+        viewModelScope.launch {
+            preferencesRepository.toggleFavorite(FavoriteRef.tournament(id))
         }
     }
 }
