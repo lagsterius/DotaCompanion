@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -26,8 +27,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -48,6 +51,7 @@ import com.dotacompanion.domain.model.NewsSource
 import com.dotacompanion.domain.repository.NewsRepository
 import com.dotacompanion.domain.repository.PreferencesRepository
 import com.dotacompanion.ui.components.DotaPanel
+import com.dotacompanion.ui.components.DotaPullRefresh
 import com.dotacompanion.ui.components.EmptyBox
 import com.dotacompanion.ui.components.ErrorBox
 import com.dotacompanion.ui.components.LoadingBox
@@ -117,14 +121,28 @@ fun NewsScreen(viewModel: NewsViewModel = hiltViewModel()) {
         return
     }
 
-    Column(Modifier.fillMaxSize()) {
+    var pullRefreshing by remember { mutableStateOf(false) }
+    LaunchedEffect(state.loading) {
+        if (!state.loading) pullRefreshing = false
+    }
+
+    DotaPullRefresh(
+        refreshing = pullRefreshing || (state.loading && state.articles.isNotEmpty()),
+        onRefresh = {
+            pullRefreshing = true
+            viewModel.refresh()
+        },
+        modifier = Modifier.fillMaxSize().statusBarsPadding(),
+    ) {
         when {
-            state.loading -> LoadingBox()
-            state.error != null -> ErrorBox(state.error) { viewModel.refresh() }
+            state.loading && state.articles.isEmpty() -> LoadingBox()
+            state.error != null && state.articles.isEmpty() ->
+                ErrorBox(state.error) { viewModel.refresh() }
             state.articles.isEmpty() -> EmptyBox()
             else -> LazyColumn(
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxSize(),
             ) {
                 items(state.articles, key = { it.id }) { article ->
                     DotaPanel(onClick = { selectedId = article.id }) {

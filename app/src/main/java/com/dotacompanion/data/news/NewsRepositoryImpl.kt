@@ -51,12 +51,6 @@ class NewsRepositoryImpl @Inject constructor(
             "https://store.steampowered.com/feeds/news/app/570/",
             googleNewsQuery("dota2.com OR blog.dota2.com dota"),
         )
-        NewsSource.DOT_ESPORTS -> parseFirstWorking(
-            source,
-            "https://dotesports.com/dota-2/feed",
-            googleNewsQuery("site:dotesports.com dota"),
-            "https://www.reddit.com/r/DotA2/.rss",
-        )
         NewsSource.JOIN_DOTA -> parseFirstWorking(
             source,
             "https://www.joindota.com/en/news?format=feed&type=rss",

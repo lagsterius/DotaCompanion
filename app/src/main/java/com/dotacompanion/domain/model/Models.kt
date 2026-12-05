@@ -98,7 +98,10 @@ data class PlayerDetails(
     val summary: PlayerSummary,
     val wins: Int? = null,
     val losses: Int? = null,
+    /** Steam medal code: tens = bracket (1–8), ones = stars (0–5). */
     val rankTier: Int? = null,
+    /** Immortal leaderboard place when available. */
+    val leaderboardRank: Int? = null,
     val recentMatches: List<MatchSummary> = emptyList(),
     val heroes: List<HeroStat> = emptyList(),
     val peers: List<PeerStat> = emptyList(),
@@ -112,6 +115,27 @@ data class PeerStat(
     val avatarUrl: String? = null,
 )
 
+enum class LeaderboardRegion(val apiId: String) {
+    AMERICAS("americas"),
+    EUROPE("europe"),
+    SE_ASIA("se_asia"),
+    CHINA("china"),
+}
+
+data class LeaderboardEntry(
+    val rank: Int,
+    val name: String,
+    val teamTag: String? = null,
+    val teamId: Long? = null,
+    val countryCode: String? = null,
+)
+
+data class RegionLeaderboard(
+    val region: LeaderboardRegion,
+    val updatedAt: Long? = null,
+    val entries: List<LeaderboardEntry> = emptyList(),
+)
+
 @Serializable
 enum class MatchLifecycle { PAST, LIVE, UPCOMING }
 
@@ -120,6 +144,10 @@ data class MatchSummary(
     val matchId: Long,
     val radiantName: String? = null,
     val direName: String? = null,
+    val radiantTeamId: Long? = null,
+    val direTeamId: Long? = null,
+    val radiantLogoUrl: String? = null,
+    val direLogoUrl: String? = null,
     val radiantScore: Int? = null,
     val direScore: Int? = null,
     val radiantWin: Boolean? = null,
@@ -132,6 +160,16 @@ data class MatchSummary(
     val assists: Int? = null,
     val playerSlot: Int? = null,
     val lifecycle: MatchLifecycle = MatchLifecycle.PAST,
+)
+
+/** Granular push preferences; master switch is [notificationsMasterEnabled]. */
+data class NotificationSettings(
+    val masterEnabled: Boolean = true,
+    val liveMatches: Boolean = true,
+    val upcomingMatches: Boolean = true,
+    val matchResults: Boolean = true,
+    val favoriteOnly: Boolean = true,
+    val pollIntervalMinutes: Int = 15,
 )
 
 data class MatchDetails(
@@ -149,7 +187,9 @@ data class MatchDetails(
 
 data class MatchPlayer(
     val accountId: Long?,
-    val personaname: String?,
+    /** Official nick preferred; falls back to Steam persona. */
+    val name: String,
+    val personaname: String? = null,
     val heroId: Int,
     val level: Int? = null,
     val kills: Int,
@@ -216,7 +256,6 @@ enum class NewsSource(
 ) {
     STEAM("steam", "Steam", 0xFF1B2838),
     DOTA_BLOG("dota_blog", "Dota Blog", 0xFFB91C1C),
-    DOT_ESPORTS("dot_esports", "Dot Esports", 0xFF2563EB),
     JOIN_DOTA("join_dota", "JoinDota", 0xFF059669),
     GOSU_GAMERS("gosu_gamers", "GosuGamers", 0xFFD97706);
 
@@ -261,34 +300,74 @@ data class GameItem(
     val img: String? = null,
     val notes: String? = null,
     val components: List<String>? = null,
+    val attributes: List<String> = emptyList(),
+    val abilities: List<ItemAbility> = emptyList(),
+    val lore: String? = null,
+    val cooldown: Double? = null,
+    val manaCost: Int? = null,
+)
+
+data class ItemAbility(
+    val type: String?,
+    val title: String,
+    val description: String?,
+)
+
+data class PatchNoteLine(
+    val text: String,
+    val indent: Int = 1,
+    val info: String? = null,
+    val aghanims: String? = null,
+)
+
+data class PatchSection(
+    val title: String,
+    val notes: List<PatchNoteLine> = emptyList(),
+)
+
+data class PatchAbilityChange(
+    val abilityId: Int? = null,
+    val name: String? = null,
+    val imageUrl: String? = null,
+    val notes: List<PatchNoteLine> = emptyList(),
+)
+
+data class PatchEntityChange(
+    val id: Int? = null,
+    val key: String,
+    val name: String,
+    val imageUrl: String? = null,
+    val notes: List<PatchNoteLine> = emptyList(),
+    val abilities: List<PatchAbilityChange> = emptyList(),
 )
 
 data class PatchNotes(
     val patch: String,
     val version: String?,
-    val general: List<String> = emptyList(),
+    val timestamp: Long? = null,
+    val generalSections: List<PatchSection> = emptyList(),
     val heroes: List<PatchHeroChange> = emptyList(),
-    val items: List<PatchItemChange> = emptyList(),
+    val items: List<PatchEntityChange> = emptyList(),
+    val neutralItems: List<PatchEntityChange> = emptyList(),
+    val neutralCreeps: List<PatchEntityChange> = emptyList(),
 )
 
 data class PatchHeroChange(
     val key: String,
     val heroId: Int?,
     val name: String?,
-    val general: List<String> = emptyList(),
-    val talents: List<String> = emptyList(),
-)
-
-data class PatchItemChange(
-    val key: String,
-    val notes: List<String> = emptyList(),
+    val imageUrl: String? = null,
+    val general: List<PatchNoteLine> = emptyList(),
+    val talents: List<PatchNoteLine> = emptyList(),
+    val abilities: List<PatchAbilityChange> = emptyList(),
 )
 
 data class PatchIndexEntry(
     val patch: String,
     val version: String?,
-    val heroesChanged: Int?,
-    val itemsChanged: Int?,
+    val timestamp: Long? = null,
+    val heroesChanged: Int? = null,
+    val itemsChanged: Int? = null,
 )
 
 data class HeroStat(

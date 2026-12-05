@@ -18,6 +18,7 @@ import com.dotacompanion.domain.model.TournamentStatus
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
@@ -68,33 +69,69 @@ fun playerDisplayName(
     ?: personaname?.takeIf { it.isNotBlank() }
     ?: fallback
 
-fun TeamMatchDto.toSummary(teamName: String): MatchSummary {
+fun TeamMatchDto.toSummary(teamId: Long, teamName: String): MatchSummary {
     val isRadiant = radiant == true
+    val radiantId = if (isRadiant) teamId.takeIf { it > 0 } else opposingTeamId?.takeIf { it > 0 }
+    val direId = if (isRadiant) opposingTeamId?.takeIf { it > 0 } else teamId.takeIf { it > 0 }
     return MatchSummary(
         matchId = matchId ?: 0L,
         radiantName = if (isRadiant) teamName else opposingTeamName,
         direName = if (isRadiant) opposingTeamName else teamName,
+        radiantTeamId = radiantId,
+        direTeamId = direId,
+        radiantLogoUrl = teamLogoUrl(radiantId, null),
+        direLogoUrl = teamLogoUrl(direId, null),
         radiantScore = radiantScore,
         direScore = direScore,
         radiantWin = radiantWin,
         duration = duration,
         startTime = startTime,
         leagueName = leagueName,
+        lifecycle = MatchLifecycle.PAST,
     )
 }
 
-fun LeagueMatchDto.toSummary(lifecycle: MatchLifecycle = MatchLifecycle.PAST): MatchSummary = MatchSummary(
-    matchId = matchId ?: 0L,
-    radiantName = radiantName,
-    direName = direName,
-    radiantScore = radiantScore,
-    direScore = direScore,
-    radiantWin = radiantWin,
-    duration = duration,
-    startTime = startTime,
-    leagueName = leagueName,
-    lifecycle = lifecycle,
-)
+fun LeagueMatchDto.toSummary(lifecycle: MatchLifecycle = MatchLifecycle.PAST): MatchSummary {
+    val radiantId = radiantTeamId?.takeIf { it > 0 }
+    val direId = direTeamId?.takeIf { it > 0 }
+    return MatchSummary(
+        matchId = matchId ?: 0L,
+        radiantName = radiantName,
+        direName = direName,
+        radiantTeamId = radiantId,
+        direTeamId = direId,
+        radiantLogoUrl = teamLogoUrl(radiantId, null),
+        direLogoUrl = teamLogoUrl(direId, null),
+        radiantScore = radiantScore,
+        direScore = direScore,
+        radiantWin = radiantWin,
+        duration = duration,
+        startTime = startTime,
+        leagueName = leagueName,
+        lifecycle = lifecycle,
+    )
+}
+
+fun ProMatchDto.toSummary(): MatchSummary {
+    val radiantId = radiantTeamId?.takeIf { it > 0 }
+    val direId = direTeamId?.takeIf { it > 0 }
+    return MatchSummary(
+        matchId = matchId ?: 0L,
+        radiantName = radiantName,
+        direName = direName,
+        radiantTeamId = radiantId,
+        direTeamId = direId,
+        radiantLogoUrl = teamLogoUrl(radiantId, null),
+        direLogoUrl = teamLogoUrl(direId, null),
+        radiantScore = radiantScore,
+        direScore = direScore,
+        radiantWin = radiantWin,
+        duration = duration,
+        startTime = startTime,
+        leagueName = leagueName,
+        lifecycle = MatchLifecycle.PAST,
+    )
+}
 
 fun TeamHeroDto.toStat(): HeroStat = HeroStat(
     heroId = heroId ?: 0,
@@ -131,20 +168,25 @@ fun PlayerHeroDto.toStat(): HeroStat = HeroStat(
     wins = win ?: 0,
 )
 
-fun PeerDto.toStat(): PeerStat = PeerStat(
+fun PeerDto.toStat(officialName: String? = null): PeerStat = PeerStat(
     accountId = accountId ?: 0L,
-    name = personaname ?: "Player",
+    name = playerDisplayName(officialName, personaname, "Player"),
     withGames = withGames ?: 0,
     withWin = withWin ?: 0,
     avatarUrl = avatarfull,
 )
 
-fun MatchDto.toDetails(): MatchDetails {
+fun MatchDto.toDetails(
+    proNameByAccount: Map<Long, String> = emptyMap(),
+): MatchDetails {
     val radiant = radiantName ?: radiantTeam?.name
     val dire = direName ?: direTeam?.name
     val radiantId = radiantTeamId ?: radiantTeam?.teamId
     val direId = direTeamId ?: direTeam?.teamId
-    val mappedPlayers = players.map { it.toMatchPlayer() }
+    val mappedPlayers = players.map { dto ->
+        val fromPro = dto.accountId?.let { proNameByAccount[it] }
+        dto.toMatchPlayer(officialNameOverride = fromPro)
+    }
     return MatchDetails(
         summary = MatchSummary(
             matchId = matchId ?: 0L,
@@ -169,10 +211,17 @@ fun MatchDto.toDetails(): MatchDetails {
     )
 }
 
-fun MatchPlayerDto.toMatchPlayer(): MatchPlayer {
+fun MatchPlayerDto.toMatchPlayer(
+    officialNameOverride: String? = null,
+): MatchPlayer {
     val radiant = isRadiant ?: ((playerSlot ?: 0) < 128)
     return MatchPlayer(
         accountId = accountId,
+        name = playerDisplayName(
+            officialName = officialNameOverride ?: name,
+            personaname = personaname,
+            fallback = "Anonymous",
+        ),
         personaname = personaname,
         heroId = heroId ?: 0,
         level = level,
@@ -181,7 +230,7 @@ fun MatchPlayerDto.toMatchPlayer(): MatchPlayer {
         assists = assists ?: 0,
         lastHits = lastHits,
         denies = denies,
-        netWorth = netWorth,
+        netWorth = netWorth ?: gold,
         goldPerMin = goldPerMin,
         xpPerMin = xpPerMin,
         item0 = item0,
@@ -194,18 +243,30 @@ fun MatchPlayerDto.toMatchPlayer(): MatchPlayer {
     )
 }
 
-fun teamLogoUrl(teamId: Long?, ugcId: String?): String? {
+/**
+ * Live Steam payloads expose `team_logo_*` as bare UGC file ids (no content hash).
+ * Those cannot be loaded as `…/ugc/{id}/` — OpenDota `/teams/{id}.logo_url` has the full URL.
+ * Valve CDN by team id works only for a subset of teams.
+ */
+fun teamLogoUrl(teamId: Long?, ugcOrUrl: String?): String? {
+    val raw = ugcOrUrl?.trim()?.takeIf { it.isNotBlank() && it != "0" }
+    if (raw != null && (raw.startsWith("http://", ignoreCase = true) ||
+            raw.startsWith("https://", ignoreCase = true))
+    ) {
+        return raw
+    }
     if (teamId != null && teamId > 0L) {
         return "https://steamcdn-a.akamaihd.net/apps/dota2/images/team_logos/$teamId.png"
     }
-    val ugc = ugcId?.takeIf { it.isNotBlank() && it != "0" } ?: return null
-    return "https://cdn.steamusercontent.com/ugc/$ugc/"
+    return null
 }
 
 fun LiveGameDto.toDomain(
     leagueName: String? = null,
     seriesRadiantWins: Int? = null,
     seriesDireWins: Int? = null,
+    radiantLogoOverride: String? = null,
+    direLogoOverride: String? = null,
 ): LiveGame = LiveGame(
     matchId = matchId,
     radiantScore = radiantScore ?: 0,
@@ -216,8 +277,10 @@ fun LiveGameDto.toDomain(
     direTeamName = teamNameDire,
     radiantTeamId = teamIdRadiant?.takeIf { it > 0 },
     direTeamId = teamIdDire?.takeIf { it > 0 },
-    radiantLogoUrl = teamLogoUrl(teamIdRadiant, teamLogoRadiant),
-    direLogoUrl = teamLogoUrl(teamIdDire, teamLogoDire),
+    radiantLogoUrl = radiantLogoOverride
+        ?: teamLogoUrl(teamIdRadiant, teamLogoRadiant),
+    direLogoUrl = direLogoOverride
+        ?: teamLogoUrl(teamIdDire, teamLogoDire),
     leagueId = leagueId?.takeIf { it > 0 },
     leagueName = leagueName,
     seriesId = seriesId?.takeIf { it > 0 },
@@ -280,6 +343,29 @@ fun JsonObject.toGameItems(): List<GameItem> = entries.mapNotNull { (key, value)
             .orEmpty()
         val components = (obj["components"] as? kotlinx.serialization.json.JsonArray)
             ?.mapNotNull { it.jsonPrimitive.contentOrNull }
+        val attributes = (obj["attrib"] as? kotlinx.serialization.json.JsonArray)
+            ?.mapNotNull { el ->
+                val a = el as? JsonObject ?: return@mapNotNull null
+                val display = a["display"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                val attrValue = a["value"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                display.replace("{value}", attrValue)
+            }
+            .orEmpty()
+        val abilities = (obj["abilities"] as? kotlinx.serialization.json.JsonArray)
+            ?.mapNotNull { el ->
+                val a = el as? JsonObject ?: return@mapNotNull null
+                val title = a["title"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                com.dotacompanion.domain.model.ItemAbility(
+                    type = a["type"]?.jsonPrimitive?.contentOrNull,
+                    title = title,
+                    description = a["description"]?.jsonPrimitive?.contentOrNull,
+                )
+            }
+            .orEmpty()
+        val lore = obj["lore"]?.jsonPrimitive?.contentOrNull
+        val cooldown = obj["cd"]?.jsonPrimitive?.doubleOrNull
+            ?: obj["cd"]?.jsonPrimitive?.intOrNull?.toDouble()
+        val manaCost = obj["mc"]?.jsonPrimitive?.intOrNull
         val created = obj["created"]?.jsonPrimitive?.booleanOrNull
         if (created == false && cost == null && name == key) return@mapNotNull null
         // Skip recipe/hidden stubs without a display name.
@@ -293,6 +379,11 @@ fun JsonObject.toGameItems(): List<GameItem> = entries.mapNotNull { (key, value)
             img = img,
             notes = notes,
             components = components,
+            attributes = attributes,
+            abilities = abilities,
+            lore = lore,
+            cooldown = cooldown,
+            manaCost = manaCost,
         )
     }.getOrNull()
 }.sortedBy { it.name }

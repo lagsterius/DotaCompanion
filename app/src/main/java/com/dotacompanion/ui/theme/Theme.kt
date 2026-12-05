@@ -12,15 +12,19 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
 val DotaBlack = Color(0xFF0B0B0D)
-val DotaPanel = Color(0xFF16131A)
-val DotaPanelElevated = Color(0xFF1E1824)
-val DotaCrimson = Color(0xFFB91C1C)
-val DotaCrimsonSoft = Color(0xFF7F1D1D)
-val DotaGold = Color(0xFFC9A227)
-val DotaCream = Color(0xFFE8DCC8)
-val DotaMuted = Color(0xFF9A9085)
+val DotaPanel = Color(0xFF141316)
+val DotaPanelElevated = Color(0xFF1A191C)
+val DotaCrimson = Color(0xFF8B3A3A)
+val DotaCrimsonSoft = Color(0xFF5C2E2E)
+val DotaGold = Color(0xFFA8945C)
+val DotaCream = Color(0xFFD8D0C4)
+val DotaMuted = Color(0xFF8A847C)
 val DotaRadiant = Color(0xFF3D9B5F)
 val DotaDire = Color(0xFFC23B3B)
+/** Flat control fill — muted, no accent flood. */
+val DotaButtonFill = Color(0xFF1F1E22)
+val DotaButtonBorder = Color(0xFF3F3C44)
+val DotaHairline = Color(0xFF2C2A30)
 
 private val DarkColors = darkColorScheme(
     primary = DotaCrimson,
@@ -82,7 +86,7 @@ private val AppTypography = Typography(
 )
 
 val DotaBackgroundBrush = Brush.verticalGradient(
-    colors = listOf(Color(0xFF1A0A0C), DotaBlack, Color(0xFF0D1018)),
+    colors = listOf(Color(0xFF121014), DotaBlack, Color(0xFF0C0E12)),
 )
 
 @Composable

@@ -1,6 +1,7 @@
 package com.dotacompanion.ui.tournaments
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -37,12 +39,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -51,7 +56,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import coil.compose.AsyncImage
 import com.dotacompanion.R
 import com.dotacompanion.domain.model.BracketMatch
 import com.dotacompanion.domain.model.BracketRound
@@ -61,6 +65,7 @@ import com.dotacompanion.domain.model.MatchSummary
 import com.dotacompanion.domain.model.Tournament
 import com.dotacompanion.domain.model.TournamentStatus
 import com.dotacompanion.ui.components.DotaPanel
+import com.dotacompanion.ui.components.DotaPullRefresh
 import com.dotacompanion.ui.components.EmptyBox
 import com.dotacompanion.ui.components.ErrorBox
 import com.dotacompanion.ui.components.LoadingBox
@@ -68,6 +73,7 @@ import com.dotacompanion.ui.components.MetaRow
 import com.dotacompanion.ui.components.SectionTitle
 import com.dotacompanion.ui.components.SourceBadge
 import com.dotacompanion.ui.components.SwipeableTabs
+import com.dotacompanion.ui.components.ThumbAsyncImage
 import com.dotacompanion.ui.components.formatDuration
 import com.dotacompanion.ui.theme.DotaCream
 import com.dotacompanion.ui.theme.DotaGold
@@ -76,6 +82,10 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+private val MatchScheduleFormat = ThreadLocal.withInitial {
+    SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault())
+}
+
 @Composable
 fun TournamentsScreen(
     onOpenTournament: (String) -> Unit,
@@ -83,25 +93,27 @@ fun TournamentsScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     var tab by rememberSaveable { mutableIntStateOf(1) }
+    var visualTab by rememberSaveable { mutableIntStateOf(1) }
     val statuses = listOf(
         TournamentStatus.PAST to R.string.tab_past,
         TournamentStatus.RUNNING to R.string.tab_running,
         TournamentStatus.UPCOMING to R.string.tab_upcoming,
     )
+    val indicatorTab = visualTab.coerceIn(0, statuses.lastIndex)
 
     LaunchedEffect(tab) {
         viewModel.load(statuses[tab].first)
     }
 
-    Column(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize().statusBarsPadding()) {
         TabRow(
-            selectedTabIndex = tab,
+            selectedTabIndex = indicatorTab,
             containerColor = Color.Transparent,
             contentColor = DotaGold,
             modifier = Modifier.fillMaxWidth(),
             indicator = { tabPositions ->
                 TabRowDefaults.SecondaryIndicator(
-                    modifier = Modifier.tabIndicatorOffset(tabPositions[tab]),
+                    modifier = Modifier.tabIndicatorOffset(tabPositions[indicatorTab]),
                     color = DotaGold,
                 )
             },
@@ -109,8 +121,11 @@ fun TournamentsScreen(
         ) {
             statuses.forEachIndexed { index, pair ->
                 Tab(
-                    selected = tab == index,
-                    onClick = { tab = index },
+                    selected = indicatorTab == index,
+                    onClick = {
+                        visualTab = index
+                        tab = index
+                    },
                     text = { Text(stringResource(pair.second)) },
                     selectedContentColor = DotaGold,
                     unselectedContentColor = DotaMuted,
@@ -121,23 +136,37 @@ fun TournamentsScreen(
             pageCount = statuses.size,
             selectedPage = tab,
             onPageChange = { tab = it },
+            onVisualPageChange = { visualTab = it },
             modifier = Modifier.weight(1f),
         ) { page ->
             val status = statuses[page].first
             val loading = state.loadingByStatus[status] == true
             val error = state.errorByStatus[status]
             val items = state.itemsByStatus[status].orEmpty()
-            when {
-                loading && items.isEmpty() -> LoadingBox()
-                error != null && items.isEmpty() -> ErrorBox(error) { viewModel.load(status, force = true) }
-                items.isEmpty() -> EmptyBox()
-                else -> LazyColumn(
-                    contentPadding = PaddingValues(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.fillMaxSize(),
-                ) {
-                    items(items, key = { it.id }) { item ->
-                        TournamentRow(item) { onOpenTournament(item.id) }
+            var pullRefreshing by remember(status) { mutableStateOf(false) }
+            LaunchedEffect(loading) {
+                if (!loading) pullRefreshing = false
+            }
+            DotaPullRefresh(
+                refreshing = pullRefreshing || (loading && items.isNotEmpty()),
+                onRefresh = {
+                    pullRefreshing = true
+                    viewModel.load(status, force = true)
+                },
+            ) {
+                when {
+                    loading && items.isEmpty() -> LoadingBox()
+                    error != null && items.isEmpty() ->
+                        ErrorBox(error) { viewModel.load(status, force = true) }
+                    items.isEmpty() -> EmptyBox()
+                    else -> LazyColumn(
+                        contentPadding = PaddingValues(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        items(items, key = { it.id }) { item ->
+                            TournamentRow(item) { onOpenTournament(item.id) }
+                        }
                     }
                 }
             }
@@ -155,13 +184,12 @@ private fun TournamentRow(item: Tournament, onClick: () -> Unit) {
                 color = DotaCream,
                 modifier = Modifier.weight(1f),
             )
-            SourceBadge(
-                label = stringResource(
-                    if (item.source == DataSource.LIQUIPEDIA) R.string.source_liquipedia
-                    else R.string.source_opendota,
-                ),
-                color = if (item.source == DataSource.LIQUIPEDIA) Color(0xFF0E7490) else Color(0xFF7C2D12),
-            )
+            if (item.source == DataSource.LIQUIPEDIA) {
+                SourceBadge(
+                    label = stringResource(R.string.source_liquipedia),
+                    color = Color(0xFF0E7490),
+                )
+            }
         }
         Spacer(Modifier.height(6.dp))
         if (!item.tier.isNullOrBlank()) {
@@ -187,6 +215,10 @@ fun TournamentDetailScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val favorite by viewModel.isFavorite.collectAsStateWithLifecycle()
+    var pullRefreshing by remember { mutableStateOf(false) }
+    LaunchedEffect(state.loading) {
+        if (!state.loading) pullRefreshing = false
+    }
     Column(Modifier.fillMaxSize()) {
         TopAppBar(
             title = { Text(state.details?.tournament?.name ?: stringResource(R.string.nav_tournaments)) },
@@ -206,15 +238,34 @@ fun TournamentDetailScreen(
             },
             colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
         )
+        DotaPullRefresh(
+            refreshing = pullRefreshing || (state.loading && state.details != null),
+            onRefresh = {
+                pullRefreshing = true
+                viewModel.refresh()
+            },
+            modifier = Modifier.weight(1f),
+        ) {
         when {
-            state.loading -> LoadingBox()
-            state.error != null -> ErrorBox(state.error, onRetry = viewModel::refresh)
+            state.loading && state.details == null -> LoadingBox()
+            state.error != null && state.details == null ->
+                ErrorBox(state.error, onRetry = viewModel::refresh)
             state.details == null -> EmptyBox()
             else -> {
                 val d = state.details!!
+                val live = remember(d.matches) {
+                    d.matches.filter { it.lifecycle == MatchLifecycle.LIVE }
+                }
+                val upcoming = remember(d.matches) {
+                    d.matches.filter { it.lifecycle == MatchLifecycle.UPCOMING }
+                }
+                val past = remember(d.matches) {
+                    d.matches.filter { it.lifecycle == MatchLifecycle.PAST }
+                }
                 LazyColumn(
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxSize(),
                 ) {
                     item {
                         DotaPanel {
@@ -241,7 +292,7 @@ fun TournamentDetailScreen(
                     }
                     if (d.standings.isNotEmpty()) {
                         item { SectionTitle(stringResource(R.string.standings)) }
-                        items(d.standings) { row ->
+                        items(d.standings, contentType = { "standing" }) { row ->
                             DotaPanel {
                                 Text("${row.place}. ${row.teamName}", color = DotaCream)
                                 row.points?.let { Text(it, color = DotaGold) }
@@ -260,15 +311,18 @@ fun TournamentDetailScreen(
                     }
                     if (d.teams.isNotEmpty()) {
                         item { SectionTitle(stringResource(R.string.teams)) }
-                        items(d.teams) { team ->
+                        items(
+                            d.teams,
+                            key = { it.id },
+                            contentType = { "team" },
+                        ) { team ->
                             DotaPanel(onClick = { if (team.id != 0L) onOpenTeam(team.id) }) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    AsyncImage(
+                                    ThumbAsyncImage(
                                         model = team.logoUrl,
                                         contentDescription = team.name,
-                                        modifier = Modifier
-                                            .size(40.dp)
-                                            .clip(RoundedCornerShape(4.dp)),
+                                        modifier = Modifier.clip(RoundedCornerShape(4.dp)),
+                                        size = 40.dp,
                                         contentScale = ContentScale.Fit,
                                     )
                                     Column(Modifier.padding(start = 12.dp)) {
@@ -279,29 +333,39 @@ fun TournamentDetailScreen(
                             }
                         }
                     }
-                    val live = d.matches.filter { it.lifecycle == MatchLifecycle.LIVE }
-                    val upcoming = d.matches.filter { it.lifecycle == MatchLifecycle.UPCOMING }
-                    val past = d.matches.filter { it.lifecycle == MatchLifecycle.PAST }
                     if (live.isNotEmpty()) {
                         item { SectionTitle(stringResource(R.string.matches_live)) }
-                        items(live, key = { "live-${it.matchId}-${it.radiantName}" }) { match ->
+                        items(
+                            live,
+                            key = { "live-${it.matchId}-${it.radiantName}" },
+                            contentType = { "match" },
+                        ) { match ->
                             TournamentMatchRow(match, onOpenMatch)
                         }
                     }
                     if (upcoming.isNotEmpty()) {
                         item { SectionTitle(stringResource(R.string.matches_upcoming)) }
-                        items(upcoming, key = { "up-${it.matchId}-${it.radiantName}-${it.startTime}" }) { match ->
+                        items(
+                            upcoming,
+                            key = { "up-${it.matchId}-${it.radiantName}-${it.startTime}" },
+                            contentType = { "match" },
+                        ) { match ->
                             TournamentMatchRow(match, onOpenMatch)
                         }
                     }
                     if (past.isNotEmpty()) {
                         item { SectionTitle(stringResource(R.string.matches_past)) }
-                        items(past, key = { "past-${it.matchId}-${it.startTime}" }) { match ->
+                        items(
+                            past,
+                            key = { "past-${it.matchId}-${it.startTime}" },
+                            contentType = { "match" },
+                        ) { match ->
                             TournamentMatchRow(match, onOpenMatch)
                         }
                     }
                 }
             }
+        }
         }
     }
 }
@@ -313,51 +377,72 @@ private fun TournamentMatchRow(
 ) {
     val radiant = match.radiantName ?: stringResource(R.string.radiant)
     val dire = match.direName ?: stringResource(R.string.dire)
+    val radiantLogo = match.radiantLogoUrl
+        ?: com.dotacompanion.data.opendota.teamLogoUrl(match.radiantTeamId, null)
+    val direLogo = match.direLogoUrl
+        ?: com.dotacompanion.data.opendota.teamLogoUrl(match.direTeamId, null)
     DotaPanel(
         onClick = { if (match.matchId > 0) onOpenMatch(match.matchId) },
     ) {
-        Text(
-            text = "$radiant  vs  $dire",
-            color = DotaCream,
-            style = MaterialTheme.typography.titleMedium,
-        )
         when (match.lifecycle) {
             MatchLifecycle.LIVE -> {
-                Text(
-                    text = "${match.radiantScore ?: 0} : ${match.direScore ?: 0}  ·  LIVE  ·  ${formatDuration(match.duration)}",
-                    color = DotaGold,
-                )
+                Text("LIVE", color = DotaGold, style = MaterialTheme.typography.labelLarge)
+                Spacer(Modifier.height(8.dp))
             }
             MatchLifecycle.UPCOMING -> {
                 Text(
-                    text = formatMatchSchedule(match.startTime),
+                    formatMatchSchedule(match.startTime),
                     color = DotaMuted,
+                    style = MaterialTheme.typography.labelLarge,
+                )
+                Spacer(Modifier.height(8.dp))
+            }
+            MatchLifecycle.PAST -> Unit
+        }
+        com.dotacompanion.ui.components.MatchTeamScoreLine(
+            name = radiant,
+            logoUrl = radiantLogo,
+            score = match.radiantScore,
+            highlight = match.lifecycle == MatchLifecycle.PAST && match.radiantWin == true,
+        )
+        Spacer(Modifier.height(6.dp))
+        com.dotacompanion.ui.components.MatchTeamScoreLine(
+            name = dire,
+            logoUrl = direLogo,
+            score = match.direScore,
+            highlight = match.lifecycle == MatchLifecycle.PAST && match.radiantWin == false,
+        )
+        when (match.lifecycle) {
+            MatchLifecycle.LIVE -> {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    formatDuration(match.duration),
+                    color = DotaMuted,
+                    style = MaterialTheme.typography.bodyMedium,
                 )
             }
             MatchLifecycle.PAST -> {
-                val score = "${match.radiantScore ?: "-"} : ${match.direScore ?: "-"}"
-                val winner = when (match.radiantWin) {
-                    true -> radiant
-                    false -> dire
-                    null -> null
-                }
+                Spacer(Modifier.height(6.dp))
                 Text(
-                    text = buildString {
-                        append(score)
-                        match.duration?.let { append("  ·  "); append(formatDuration(it)) }
-                        winner?.let { append("  ·  "); append(it) }
+                    buildString {
+                        match.duration?.let { append(formatDuration(it)) }
+                        match.startTime?.let { ts ->
+                            if (isNotEmpty()) append("  ·  ")
+                            append(formatMatchSchedule(ts))
+                        }
                     },
                     color = DotaMuted,
+                    style = MaterialTheme.typography.bodyMedium,
                 )
             }
+            MatchLifecycle.UPCOMING -> Unit
         }
     }
 }
 
 private fun formatMatchSchedule(epochSec: Long?): String {
     if (epochSec == null || epochSec <= 0L) return "TBD"
-    val fmt = SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault())
-    return fmt.format(Date(epochSec * 1000))
+    return MatchScheduleFormat.get()!!.format(Date(epochSec * 1000))
 }
 
 @Composable
@@ -400,8 +485,9 @@ private fun BracketMatchCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
-            .background(Color(0xFF1E1E22))
+            .clip(RectangleShape)
+            .background(Color(0xFF1A191C))
+            .border(1.dp, com.dotacompanion.ui.theme.DotaHairline, RectangleShape)
             .then(
                 if (match.matchId != null && match.matchId > 0) {
                     Modifier.clickable { onOpenMatch(match.matchId) }

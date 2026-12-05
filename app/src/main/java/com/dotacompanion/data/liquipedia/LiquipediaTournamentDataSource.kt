@@ -28,18 +28,29 @@ class LiquipediaTournamentDataSource @Inject constructor(
 ) {
     fun isAvailable(): Boolean = BuildConfig.LIQUIPEDIA_API_KEY.isNotBlank()
 
-    suspend fun getTournaments(status: TournamentStatus): Result<List<Tournament>> =
+    suspend fun getTournaments(
+        status: TournamentStatus,
+        pastLookbackDays: Int = 30,
+    ): Result<List<Tournament>> =
         com.dotacompanion.data.opendota.runCatchingApi {
+            val days = pastLookbackDays.coerceIn(7, 180)
+            val cutoff = java.time.LocalDate.now().minusDays(days.toLong()).toString()
             val condition = when (status) {
                 TournamentStatus.RUNNING -> "[[status::ongoing]]"
                 TournamentStatus.UPCOMING -> "[[status::upcoming]]"
-                TournamentStatus.PAST -> "[[status::finished]]"
+                TournamentStatus.PAST ->
+                    "[[status::finished]] AND [[enddate::>$cutoff]]"
                 TournamentStatus.UNKNOWN -> null
+            }
+            val order = when (status) {
+                TournamentStatus.PAST -> "enddate DESC"
+                TournamentStatus.UPCOMING -> "startdate ASC"
+                else -> "startdate DESC"
             }
             val body = query(
                 endpoint = "tournament",
                 conditions = condition,
-                order = "startdate DESC",
+                order = order,
                 limit = 50,
             )
             val parsed = json.decodeFromString(LpdbResponse.serializer(LpTournament.serializer()), body)

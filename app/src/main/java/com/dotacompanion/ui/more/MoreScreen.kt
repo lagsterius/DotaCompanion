@@ -16,8 +16,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -27,6 +25,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
@@ -42,11 +41,12 @@ import com.dotacompanion.domain.model.PlayerSummary
 import com.dotacompanion.domain.model.TeamSummary
 import com.dotacompanion.domain.repository.PlayerRepository
 import com.dotacompanion.domain.repository.TeamRepository
+import com.dotacompanion.ui.components.DotaButton
 import com.dotacompanion.ui.components.DotaPanel
 import com.dotacompanion.ui.components.LoadingBox
 import com.dotacompanion.ui.components.SectionTitle
+import com.dotacompanion.ui.theme.DotaButtonBorder
 import com.dotacompanion.ui.theme.DotaCream
-import com.dotacompanion.ui.theme.DotaCrimson
 import com.dotacompanion.ui.theme.DotaGold
 import com.dotacompanion.ui.theme.DotaMuted
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -126,19 +126,20 @@ fun MoreScreen(
             placeholder = { Text(stringResource(R.string.search_teams_players)) },
             singleLine = true,
             colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = DotaGold,
-                unfocusedBorderColor = DotaMuted,
+                focusedBorderColor = DotaButtonBorder,
+                unfocusedBorderColor = DotaButtonBorder.copy(alpha = 0.7f),
                 focusedTextColor = DotaCream,
                 unfocusedTextColor = DotaCream,
+                cursorColor = DotaGold,
             ),
+            shape = RectangleShape,
         )
-        Button(
+        Spacer(Modifier.padding(top = 8.dp))
+        DotaButton(
+            text = stringResource(R.string.search),
             onClick = viewModel::search,
-            colors = ButtonDefaults.buttonColors(containerColor = DotaCrimson),
             modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text(stringResource(R.string.search))
-        }
+        )
 
         if (state.loading) {
             LoadingBox(Modifier.weight(1f))

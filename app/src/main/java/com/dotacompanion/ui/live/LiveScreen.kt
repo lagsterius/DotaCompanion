@@ -1,6 +1,7 @@
 package com.dotacompanion.ui.live
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -25,10 +27,14 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -39,13 +45,14 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
-import coil.compose.AsyncImage
 import com.dotacompanion.R
 import com.dotacompanion.domain.model.LiveGame
 import com.dotacompanion.domain.repository.MatchRepository
+import com.dotacompanion.ui.components.DotaPullRefresh
 import com.dotacompanion.ui.components.EmptyBox
 import com.dotacompanion.ui.components.ErrorBox
 import com.dotacompanion.ui.components.LoadingBox
+import com.dotacompanion.ui.components.ThumbAsyncImage
 import com.dotacompanion.ui.theme.DotaCream
 import com.dotacompanion.ui.theme.DotaMuted
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -101,16 +108,29 @@ fun LiveScreen(
     viewModel: LiveViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    var pullRefreshing by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { viewModel.refresh() }
+    LaunchedEffect(state.loading) {
+        if (!state.loading) pullRefreshing = false
+    }
 
-    Column(Modifier.fillMaxSize()) {
+    DotaPullRefresh(
+        refreshing = pullRefreshing || (state.loading && state.games.isNotEmpty()),
+        onRefresh = {
+            pullRefreshing = true
+            viewModel.refresh()
+        },
+        modifier = Modifier.fillMaxSize().statusBarsPadding(),
+    ) {
         when {
             state.loading && state.games.isEmpty() -> LoadingBox()
-            state.error != null && state.games.isEmpty() -> ErrorBox(state.error) { viewModel.refresh() }
+            state.error != null && state.games.isEmpty() ->
+                ErrorBox(state.error) { viewModel.refresh() }
             state.games.isEmpty() -> EmptyBox()
             else -> LazyColumn(
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxSize(),
             ) {
                 items(state.games, key = { it.matchId ?: it.hashCode().toLong() }) { game ->
                     LiveMatchCard(
@@ -130,13 +150,13 @@ private fun LiveMatchCard(
     onClick: () -> Unit,
     onOpenTeam: (Long) -> Unit,
 ) {
-    val shape = RoundedCornerShape(14.dp)
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .height(132.dp)
-            .clip(shape)
+            .clip(RectangleShape)
             .background(LiveCardBg)
+            .border(1.dp, com.dotacompanion.ui.theme.DotaHairline, RectangleShape)
             .clickable(onClick = onClick),
     ) {
         Column(
@@ -213,15 +233,28 @@ private fun TeamScoreRow(
             .clickable(onClick = onClick),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        AsyncImage(
-            model = logoUrl,
-            contentDescription = name,
-            modifier = Modifier
-                .size(28.dp)
-                .clip(RoundedCornerShape(4.dp))
-                .background(Color(0xFF1A1B20)),
-            contentScale = ContentScale.Fit,
-        )
+        val logoModifier = Modifier
+            .size(28.dp)
+            .clip(RoundedCornerShape(4.dp))
+            .background(Color(0xFF1A1B20))
+        if (!logoUrl.isNullOrBlank()) {
+            ThumbAsyncImage(
+                model = logoUrl,
+                contentDescription = name,
+                modifier = logoModifier,
+                size = 28.dp,
+                contentScale = ContentScale.Fit,
+            )
+        } else {
+            Box(logoModifier, contentAlignment = Alignment.Center) {
+                Text(
+                    text = name.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "?",
+                    color = DotaMuted,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        }
         Spacer(Modifier.width(10.dp))
         Text(
             text = name,

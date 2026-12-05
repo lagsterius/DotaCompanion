@@ -11,13 +11,25 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -39,6 +51,7 @@ import com.dotacompanion.domain.repository.TeamRepository
 import com.dotacompanion.domain.repository.TournamentRepository
 import com.dotacompanion.domain.repository.WikiRepository
 import com.dotacompanion.ui.components.DotaPanel
+import com.dotacompanion.ui.components.DotaPullRefresh
 import com.dotacompanion.ui.components.EmptyBox
 import com.dotacompanion.ui.components.LoadingBox
 import com.dotacompanion.ui.components.SectionTitle
@@ -50,6 +63,7 @@ import javax.inject.Inject
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -82,6 +96,12 @@ class FavoritesViewModel @Inject constructor(
             preferencesRepository.favorites.collect { refs ->
                 load(refs)
             }
+        }
+    }
+
+    fun refresh() {
+        viewModelScope.launch {
+            load(preferencesRepository.favorites.first())
         }
     }
 
@@ -121,8 +141,10 @@ class FavoritesViewModel @Inject constructor(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FavoritesScreen(
+    onBack: (() -> Unit)? = null,
     onOpenTeam: (Long) -> Unit,
     onOpenPlayer: (Long) -> Unit,
     onOpenTournament: (String) -> Unit,
@@ -130,14 +152,39 @@ fun FavoritesScreen(
     viewModel: FavoritesViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    var pullRefreshing by remember { mutableStateOf(false) }
+    val hasContent = state.teams.isNotEmpty() || state.players.isNotEmpty() ||
+        state.tournaments.isNotEmpty() || state.heroes.isNotEmpty()
+    LaunchedEffect(state.loading) {
+        if (!state.loading) pullRefreshing = false
+    }
     Column(Modifier.fillMaxSize()) {
+        if (onBack != null) {
+            TopAppBar(
+                title = { Text(stringResource(R.string.nav_favorites)) },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, null, tint = DotaCream)
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
+            )
+        }
+        DotaPullRefresh(
+            refreshing = pullRefreshing || (state.loading && hasContent),
+            onRefresh = {
+                pullRefreshing = true
+                viewModel.refresh()
+            },
+            modifier = Modifier.weight(1f),
+        ) {
         when {
-            state.loading -> LoadingBox()
-            state.teams.isEmpty() && state.players.isEmpty() &&
-                state.tournaments.isEmpty() && state.heroes.isEmpty() -> EmptyBox()
+            state.loading && !hasContent -> LoadingBox()
+            !hasContent -> EmptyBox()
             else -> LazyColumn(
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxSize(),
             ) {
                 if (state.tournaments.isNotEmpty()) {
                     item { SectionTitle(stringResource(R.string.nav_tournaments)) }
@@ -208,6 +255,7 @@ fun FavoritesScreen(
                     }
                 }
             }
+        }
         }
     }
 }

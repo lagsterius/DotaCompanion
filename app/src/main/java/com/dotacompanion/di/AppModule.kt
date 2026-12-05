@@ -11,6 +11,7 @@ import com.dotacompanion.data.opendota.OpenDotaMatchRepository
 import com.dotacompanion.data.opendota.OpenDotaPlayerRepository
 import com.dotacompanion.data.opendota.OpenDotaTeamRepository
 import com.dotacompanion.data.prefs.PreferencesRepositoryImpl
+import com.dotacompanion.data.valve.Dota2DatafeedApi
 import com.dotacompanion.data.wiki.WikiRepositoryImpl
 import com.dotacompanion.domain.repository.MatchRepository
 import com.dotacompanion.domain.repository.NewsRepository
@@ -97,6 +98,18 @@ object NetworkModule {
             .addConverterFactory(json.asConverterFactory(contentType))
             .build()
             .create(OpenDotaApi::class.java)
+    }
+
+    @Provides
+    @Singleton
+    fun provideDota2DatafeedApi(client: OkHttpClient, json: Json): Dota2DatafeedApi {
+        val contentType = "application/json".toMediaType()
+        return Retrofit.Builder()
+            .baseUrl("https://www.dota2.com/")
+            .client(client)
+            .addConverterFactory(json.asConverterFactory(contentType))
+            .build()
+            .create(Dota2DatafeedApi::class.java)
     }
 
     @Provides

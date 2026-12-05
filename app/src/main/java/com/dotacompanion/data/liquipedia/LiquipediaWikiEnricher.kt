@@ -43,8 +43,26 @@ class LiquipediaWikiEnricher @Inject constructor(
         merge(details, wiki)
     }
 
-    private fun fetchWikiOverlay(tournament: Tournament): TournamentDetails {
-        val pageTitle = findPageTitle(tournament) ?: error("no wiki page")
+    /** Load tournament details directly from a Liquipedia page title (no OpenDota). */
+    suspend fun detailsForPage(pageTitle: String): TournamentDetails = withContext(Dispatchers.IO) {
+        cache[pageTitle]?.let { return@withContext it }
+        val stub = Tournament(
+            id = pageTitle,
+            name = pageTitle.replace('/', ' '),
+            status = TournamentStatus.UNKNOWN,
+            liquipediaUrl = "https://liquipedia.net/dota2/${pageTitle.replace(' ', '_')}",
+            source = DataSource.LIQUIPEDIA,
+        )
+        val wiki = fetchWikiOverlay(stub, knownPageTitle = pageTitle)
+        cache[pageTitle] = wiki
+        wiki
+    }
+
+    private fun fetchWikiOverlay(
+        tournament: Tournament,
+        knownPageTitle: String? = null,
+    ): TournamentDetails {
+        val pageTitle = knownPageTitle ?: findPageTitle(tournament) ?: error("no wiki page")
         val wikitext = parseWikitext(pageTitle)
         val info = parseInfobox(wikitext, "Infobox league")
             .ifEmpty { parseInfobox(wikitext, "Infobox Tournament") }

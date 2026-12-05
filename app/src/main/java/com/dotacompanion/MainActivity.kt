@@ -1,15 +1,20 @@
 package com.dotacompanion
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.dotacompanion.domain.repository.PreferencesRepository
+import com.dotacompanion.notifications.NotificationDeepLink
 import com.dotacompanion.ui.navigation.DotaAppNav
 import com.dotacompanion.ui.settings.applyLanguage
 import com.dotacompanion.ui.theme.DotaCompanionTheme
@@ -26,10 +31,14 @@ class MainActivity : ComponentActivity() {
     private val notificationPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { /* no-op */ }
 
+    private var pendingDeepLink by mutableStateOf<NotificationDeepLink?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         requestNotificationPermissionIfNeeded()
+        pendingDeepLink = NotificationDeepLink.fromIntent(intent)
+        NotificationDeepLink.clearFromIntent(intent)
         lifecycleScope.launch {
             val tag = preferencesRepository.languageTag.first()
             if (tag != "system") {
@@ -38,9 +47,19 @@ class MainActivity : ComponentActivity() {
         }
         setContent {
             DotaCompanionTheme {
-                DotaAppNav()
+                DotaAppNav(
+                    pendingDeepLink = pendingDeepLink,
+                    onDeepLinkConsumed = { pendingDeepLink = null },
+                )
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        pendingDeepLink = NotificationDeepLink.fromIntent(intent)
+        NotificationDeepLink.clearFromIntent(intent)
     }
 
     private fun requestNotificationPermissionIfNeeded() {

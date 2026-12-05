@@ -3,6 +3,11 @@ package com.dotacompanion
 import android.app.Application
 import androidx.hilt.work.HiltWorkerFactory
 import androidx.work.Configuration
+import coil.ImageLoader
+import coil.ImageLoaderFactory
+import coil.disk.DiskCache
+import coil.memory.MemoryCache
+import coil.request.CachePolicy
 import com.dotacompanion.domain.repository.PreferencesRepository
 import com.dotacompanion.work.CacheRefreshWorker
 import com.dotacompanion.work.LiveMatchWorker
@@ -15,7 +20,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 @HiltAndroidApp
-class DotaCompanionApp : Application(), Configuration.Provider {
+class DotaCompanionApp : Application(), Configuration.Provider, ImageLoaderFactory {
 
     @Inject lateinit var workerFactory: HiltWorkerFactory
     @Inject lateinit var preferencesRepository: PreferencesRepository
@@ -27,15 +32,31 @@ class DotaCompanionApp : Application(), Configuration.Provider {
             .setWorkerFactory(workerFactory)
             .build()
 
+    override fun newImageLoader(): ImageLoader =
+        ImageLoader.Builder(this)
+            .crossfade(false)
+            .allowRgb565(true)
+            .memoryCachePolicy(CachePolicy.ENABLED)
+            .diskCachePolicy(CachePolicy.ENABLED)
+            .memoryCache {
+                MemoryCache.Builder(this)
+                    .maxSizePercent(0.25)
+                    .build()
+            }
+            .diskCache {
+                DiskCache.Builder()
+                    .directory(cacheDir.resolve("image_cache"))
+                    .maxSizeBytes(64L * 1024 * 1024)
+                    .build()
+            }
+            .build()
+
     override fun onCreate() {
         super.onCreate()
         CacheRefreshWorker.enqueue(this)
         appScope.launch {
-            val enabled = preferencesRepository.notificationsEnabled.first()
-            val interval = preferencesRepository.pollIntervalMinutes.first()
-            if (enabled) {
-                LiveMatchWorker.enqueue(this@DotaCompanionApp, interval.coerceAtLeast(15))
-            }
+            val settings = preferencesRepository.notificationSettings.first()
+            LiveMatchWorker.syncSchedule(this@DotaCompanionApp, settings)
         }
     }
 }

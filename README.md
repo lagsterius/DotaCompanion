@@ -32,7 +32,7 @@ LIQUIPEDIA_API_KEY=
 - **Tournaments** — Past / Live / Upcoming (Liquipedia when keyed, else OpenDota leagues)
 - **Teams & players** — Full OpenDota stats, roster, heroes, recent matches
 - **Live** — Top live games with auto-refresh; local notifications for favorite teams
-- **News** — Steam, Dota Blog, Dot Esports, JoinDota, GosuGamers; checkboxes in Settings; source badge on each article
+- **News** — Steam, Dota Blog, JoinDota, GosuGamers; checkboxes in Settings; source badge on each article
 - **Wiki** — Heroes, items, patch notes
 - **Languages** — English / Russian
 

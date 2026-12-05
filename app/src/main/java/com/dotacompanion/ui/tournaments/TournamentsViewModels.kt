@@ -132,11 +132,26 @@ class TournamentDetailViewModel @Inject constructor(
                             team.copy(logoUrl = teamLogoUrl(team.id, null))
                         } else team
                     }
+                    val logosById = teams.associate { it.id to it.logoUrl }
+                    val logosByName = teams.associate {
+                        it.name.trim().lowercase(Locale.US) to it.logoUrl
+                    }
+                    fun resolveLogo(teamId: Long?, name: String?, existing: String?): String? =
+                        existing?.takeIf { it.isNotBlank() }
+                            ?: teamId?.takeIf { it > 0 }?.let { logosById[it] ?: teamLogoUrl(it, null) }
+                            ?: name?.trim()?.lowercase(Locale.US)?.let { logosByName[it] }
+                    val matches = d.matches.map { m ->
+                        m.copy(
+                            radiantLogoUrl = resolveLogo(m.radiantTeamId, m.radiantName, m.radiantLogoUrl),
+                            direLogoUrl = resolveLogo(m.direTeamId, m.direName, m.direLogoUrl),
+                        )
+                    }
                     val localized = d.copy(
                         tournament = d.tournament.copy(
                             name = translator.localize(d.tournament.name, locale),
                         ),
                         teams = teams,
+                        matches = matches,
                     )
                     _state.update { it.copy(loading = false, details = localized) }
                 }

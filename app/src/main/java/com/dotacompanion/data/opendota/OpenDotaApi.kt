@@ -276,6 +276,8 @@ data class NamedTeamDto(
 @Serializable
 data class MatchPlayerDto(
     @SerialName("account_id") val accountId: Long? = null,
+    /** Official / pro nickname (same as profile header `name`). */
+    val name: String? = null,
     val personaname: String? = null,
     @SerialName("hero_id") val heroId: Int? = null,
     val level: Int? = null,
@@ -285,6 +287,7 @@ data class MatchPlayerDto(
     @SerialName("last_hits") val lastHits: Int? = null,
     val denies: Int? = null,
     @SerialName("net_worth") val netWorth: Int? = null,
+    val gold: Int? = null,
     @SerialName("gold_per_min") val goldPerMin: Int? = null,
     @SerialName("xp_per_min") val xpPerMin: Int? = null,
     @SerialName("item_0") val item0: Int? = null,

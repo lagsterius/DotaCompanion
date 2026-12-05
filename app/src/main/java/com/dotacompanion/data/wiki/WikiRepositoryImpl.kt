@@ -4,37 +4,53 @@ import com.dotacompanion.data.opendota.OpenDotaApi
 import com.dotacompanion.data.opendota.runCatchingApi
 import com.dotacompanion.data.opendota.toGameItems
 import com.dotacompanion.data.opendota.toHero
+import com.dotacompanion.data.valve.Dota2DatafeedApi
+import com.dotacompanion.data.valve.ValveNoteDto
 import com.dotacompanion.domain.model.GameItem
 import com.dotacompanion.domain.model.Hero
 import com.dotacompanion.domain.model.HeroAbility
+import com.dotacompanion.domain.model.LeaderboardEntry
+import com.dotacompanion.domain.model.LeaderboardRegion
+import com.dotacompanion.domain.model.PatchAbilityChange
+import com.dotacompanion.domain.model.PatchEntityChange
 import com.dotacompanion.domain.model.PatchHeroChange
 import com.dotacompanion.domain.model.PatchIndexEntry
-import com.dotacompanion.domain.model.PatchItemChange
+import com.dotacompanion.domain.model.PatchNoteLine
 import com.dotacompanion.domain.model.PatchNotes
+import com.dotacompanion.domain.model.PatchSection
+import com.dotacompanion.domain.model.RegionLeaderboard
+import com.dotacompanion.domain.repository.PreferencesRepository
 import com.dotacompanion.domain.repository.WikiRepository
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
 @Singleton
 class WikiRepositoryImpl @Inject constructor(
     private val api: OpenDotaApi,
+    private val valveApi: Dota2DatafeedApi,
+    private val preferences: PreferencesRepository,
 ) : WikiRepository {
 
     @Volatile private var heroesCache: List<Hero>? = null
     @Volatile private var itemsCache: List<GameItem>? = null
-    @Volatile private var patchNotesRoot: JsonObject? = null
     @Volatile private var heroAbilityKeys: Map<String, List<String>>? = null
     @Volatile private var abilityDetails: Map<String, HeroAbility>? = null
+    @Volatile private var valveNameById: Map<Int, ValveNamed>? = null
+    private val leaderboardCache = java.util.concurrent.ConcurrentHashMap<LeaderboardRegion, RegionLeaderboard>()
 
     private val cdn = "https://cdn.cloudflare.steamstatic.com"
+
+    private data class ValveNamed(
+        val name: String,
+        val displayName: String,
+        val isItem: Boolean,
+    )
 
     override suspend fun getHeroes(): Result<List<Hero>> = runCatchingApi {
         heroesCache ?: api.getHeroStats().map { it.toHero() }.also { heroesCache = it }
@@ -48,23 +64,194 @@ class WikiRepositoryImpl @Inject constructor(
 
     override suspend fun getItems(): Result<List<GameItem>> = runCatchingApi {
         itemsCache ?: api.getItemConstants().toGameItems()
-            .filter { it.name.isNotBlank() && (it.cost != null || it.hint.isNotEmpty()) }
+            .filter { it.name.isNotBlank() && (it.cost != null || it.hint.isNotEmpty() || it.attributes.isNotEmpty() || it.abilities.isNotEmpty()) }
             .also { itemsCache = it }
     }
 
     override suspend fun getPatchIndex(): Result<List<PatchIndexEntry>> = runCatchingApi {
-        parsePatchIndex(loadPatchNotesRoot())
+        val lang = valveLanguage()
+        valveApi.getPatchList(lang).patches
+            .mapNotNull { dto ->
+                val version = dto.patchNumber ?: dto.patchName ?: return@mapNotNull null
+                PatchIndexEntry(
+                    patch = version,
+                    version = version,
+                    timestamp = dto.patchTimestamp,
+                )
+            }
+            .sortedByDescending { it.timestamp ?: 0L }
     }
+
+    override suspend fun getLeaderboard(
+        region: LeaderboardRegion,
+        forceRefresh: Boolean,
+    ): Result<RegionLeaderboard> =
+        runCatchingApi {
+            if (!forceRefresh) {
+                leaderboardCache[region]?.let { return@runCatchingApi it }
+            }
+            val raw = valveApi.getDivisionLeaderboard(region.apiId)
+            RegionLeaderboard(
+                region = region,
+                updatedAt = raw.timePosted,
+                entries = raw.leaderboard.mapNotNull { dto ->
+                    val rank = dto.rank ?: return@mapNotNull null
+                    val name = dto.name?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                    LeaderboardEntry(
+                        rank = rank,
+                        name = name,
+                        teamTag = dto.teamTag,
+                        teamId = dto.teamId?.takeIf { it > 0 },
+                        countryCode = dto.country?.uppercase(),
+                    )
+                },
+            ).also { leaderboardCache[region] = it }
+        }
 
     override suspend fun getPatchNotes(patch: String): Result<PatchNotes> = runCatchingApi {
-        parsePatchNotes(patch, loadPatchNotesRoot())
+        val lang = valveLanguage()
+        val version = patch.replace('_', '.')
+        val raw = valveApi.getPatchNotes(version, lang)
+        val heroesById = getHeroes().getOrDefault(emptyList()).associateBy { it.id }
+        val names = ensureValveNames(lang)
+
+        val generalSections = raw.generalNotes.map { section ->
+            PatchSection(
+                title = section.title?.takeIf { it.isNotBlank() } ?: "General",
+                notes = section.generic.mapNotNull { it.toLine() },
+            )
+        }
+
+        val items = raw.items.map { dto ->
+            resolveEntity(dto.abilityId, names, isItemHint = true).copy(
+                notes = dto.abilityNotes.mapNotNull { it.toLine() },
+            )
+        }
+        val neutralItems = raw.neutralItems.map { dto ->
+            resolveEntity(dto.abilityId, names, isItemHint = true).copy(
+                notes = dto.abilityNotes.mapNotNull { it.toLine() },
+            )
+        }
+        val creeps = raw.neutralCreeps.map { creep ->
+            PatchEntityChange(
+                key = creep.name.orEmpty(),
+                name = creep.localizedName ?: creep.name.orEmpty(),
+                notes = creep.notes.mapNotNull { it.toLine() },
+            )
+        }
+        val heroes = raw.heroes.map { heroDto ->
+            val hero = heroDto.heroId?.let { heroesById[it] }
+            val heroName = hero?.localizedName ?: "Hero ${heroDto.heroId}"
+            val abilityChanges = heroDto.abilities.map { ab ->
+                val named = ab.abilityId?.let { names[it] }
+                PatchAbilityChange(
+                    abilityId = ab.abilityId,
+                    name = named?.displayName?.takeIf { it.isNotBlank() },
+                    imageUrl = named?.name?.let { abilityImageUrl(it) },
+                    notes = ab.abilityNotes.mapNotNull { it.toLine() },
+                )
+            }
+            PatchHeroChange(
+                key = hero?.name ?: heroDto.heroId?.toString().orEmpty(),
+                heroId = heroDto.heroId,
+                name = heroName,
+                imageUrl = hero?.img,
+                general = heroDto.heroNotes.mapNotNull { it.toLine() },
+                talents = heroDto.talentNotes.mapNotNull { it.toLine() },
+                abilities = abilityChanges,
+            )
+        }
+
+        PatchNotes(
+            patch = raw.patchNumber ?: version,
+            version = raw.patchName ?: version,
+            timestamp = raw.patchTimestamp,
+            generalSections = generalSections,
+            heroes = heroes,
+            items = items,
+            neutralItems = neutralItems,
+            neutralCreeps = creeps,
+        )
     }
 
-    private suspend fun loadPatchNotesRoot(): JsonObject {
-        patchNotesRoot?.let { return it }
-        val loaded = api.getPatchNotesConstants()
-        patchNotesRoot = loaded
-        return loaded
+    private fun resolveEntity(
+        abilityId: Int?,
+        names: Map<Int, ValveNamed>,
+        isItemHint: Boolean,
+    ): PatchEntityChange {
+        val named = abilityId?.let { names[it] }
+        val key = named?.name ?: abilityId?.toString().orEmpty()
+        val display = named?.displayName?.takeIf { it.isNotBlank() }
+            ?: key.removePrefix("item_").replace('_', ' ')
+        val image = when {
+            named == null -> null
+            named.isItem || isItemHint || key.startsWith("item_") -> itemImageUrl(key)
+            else -> abilityImageUrl(key)
+        }
+        return PatchEntityChange(
+            id = abilityId,
+            key = key,
+            name = display.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() },
+            imageUrl = image,
+        )
+    }
+
+    private suspend fun ensureValveNames(lang: String): Map<Int, ValveNamed> {
+        valveNameById?.let { return it }
+        val items = runCatching { valveApi.getItemList(lang) }.getOrNull()
+            ?.result?.data?.itemabilities.orEmpty()
+        val abilities = runCatching { valveApi.getAbilityList(lang) }.getOrNull()
+            ?.result?.data?.itemabilities.orEmpty()
+        val map = LinkedHashMap<Int, ValveNamed>()
+        abilities.forEach { entry ->
+            val id = entry.id ?: return@forEach
+            val name = entry.name ?: return@forEach
+            map[id] = ValveNamed(
+                name = name,
+                displayName = entry.nameLoc?.takeIf { it.isNotBlank() }
+                    ?: entry.nameEnglishLoc.orEmpty(),
+                isItem = name.startsWith("item_"),
+            )
+        }
+        // Item list overrides / fills item ids used in patch notes.
+        items.forEach { entry ->
+            val id = entry.id ?: return@forEach
+            val name = entry.name ?: return@forEach
+            map[id] = ValveNamed(
+                name = name,
+                displayName = entry.nameLoc?.takeIf { it.isNotBlank() }
+                    ?: entry.nameEnglishLoc.orEmpty(),
+                isItem = true,
+            )
+        }
+        valveNameById = map
+        return map
+    }
+
+    private fun itemImageUrl(internalName: String): String {
+        val key = internalName.removePrefix("item_")
+        return "$cdn/apps/dota2/images/dota_react/items/$key.png"
+    }
+
+    private fun abilityImageUrl(internalName: String): String =
+        "$cdn/apps/dota2/images/dota_react/abilities/$internalName.png"
+
+    private fun ValveNoteDto.toLine(): PatchNoteLine? {
+        val text = note?.takeIf { it.isNotBlank() } ?: return null
+        return PatchNoteLine(
+            text = text,
+            indent = indentLevel ?: 1,
+            info = info,
+            aghanims = aghanims,
+        )
+    }
+
+    private suspend fun valveLanguage(): String {
+        return when (preferences.languageTag.first()) {
+            "ru" -> "russian"
+            "en" -> "english"
+            else -> "english"
+        }
     }
 
     private suspend fun loadAbilitiesForHero(heroInternalName: String): List<HeroAbility> {
@@ -94,85 +281,4 @@ class WikiRepositoryImpl @Inject constructor(
             key to HeroAbility(key = key, name = name, description = desc, img = img)
         }.toMap()
     }
-
-    private fun parsePatchIndex(root: JsonObject): List<PatchIndexEntry> {
-        return root.entries.mapNotNull { (key, value) ->
-            val obj = value as? JsonObject ?: return@mapNotNull null
-            val heroesObj = obj["heroes"] as? JsonObject
-            val itemsObj = obj["items"] as? JsonObject
-            PatchIndexEntry(
-                patch = key,
-                version = key.replace('_', '.'),
-                heroesChanged = heroesObj?.size,
-                itemsChanged = itemsObj?.size,
-            )
-        }.sortedWith(
-            compareByDescending { entry ->
-                Regex("""\d+""").findAll(entry.patch)
-                    .map { it.value.padStart(4, '0') }
-                    .joinToString(".")
-            },
-        )
-    }
-
-    private fun parsePatchNotes(patch: String, root: JsonObject): PatchNotes {
-        val obj = root[patch] as? JsonObject
-            ?: return PatchNotes(patch = patch, version = patch.replace('_', '.'))
-        val general = (obj["general"] as? JsonArray)
-            ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
-            .orEmpty()
-        val heroes = (obj["heroes"] as? JsonObject)?.entries?.map { (heroKey, heroVal) ->
-            when (heroVal) {
-                is JsonObject -> {
-                    val generalNotes = mutableListOf<String>()
-                    val talents = mutableListOf<String>()
-                    heroVal.forEach { (k, v) ->
-                        val notes = stringList(v)
-                        when (k) {
-                            "talents" -> talents += notes
-                            "general" -> generalNotes += notes
-                            else -> generalNotes += notes.map { "$k: $it" }
-                        }
-                    }
-                    PatchHeroChange(
-                        key = heroKey,
-                        heroId = null,
-                        name = heroKey.replaceFirstChar { it.titlecase() },
-                        general = generalNotes,
-                        talents = talents,
-                    )
-                }
-                is JsonArray -> PatchHeroChange(
-                    key = heroKey,
-                    heroId = null,
-                    name = heroKey.replaceFirstChar { it.titlecase() },
-                    general = stringList(heroVal),
-                )
-                else -> PatchHeroChange(
-                    key = heroKey,
-                    heroId = null,
-                    name = heroKey,
-                    general = emptyList(),
-                )
-            }
-        }.orEmpty()
-        val items = (obj["items"] as? JsonObject)?.entries?.map { (itemKey, itemVal) ->
-            PatchItemChange(key = itemKey, notes = stringList(itemVal))
-        }.orEmpty()
-        return PatchNotes(
-            patch = patch,
-            version = patch.replace('_', '.'),
-            general = general,
-            heroes = heroes,
-            items = items,
-        )
-    }
-
-    private fun stringList(element: kotlinx.serialization.json.JsonElement): List<String> = when (element) {
-        is JsonArray -> element.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
-        is JsonPrimitive -> listOfNotNull(element.contentOrNull)
-        is JsonObject -> element.values.flatMap { stringList(it) }
-        else -> emptyList()
-    }
-
 }

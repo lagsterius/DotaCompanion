@@ -1,5 +1,6 @@
 package com.dotacompanion.ui.matches
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -16,7 +17,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -31,19 +31,26 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.text.NumberFormat
+import java.util.Locale
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
@@ -179,7 +186,9 @@ fun MatchDetailScreen(
                             onPageChange = { teamTab = it },
                             modifier = Modifier.height(420.dp),
                         ) { page ->
-                            val players = d.players.filter { if (page == 0) it.isRadiant else !it.isRadiant }
+                            val players = remember(d.players, page) {
+                                d.players.filter { if (page == 0) it.isRadiant else !it.isRadiant }
+                            }
                             Column(Modifier.fillMaxWidth()) {
                                 StatsHeader()
                                 players.forEach { p ->
@@ -205,6 +214,13 @@ private fun MatchScoreCard(
     onOpenTeam: (Long) -> Unit,
 ) {
     val s = details.summary
+    val radiantName = s.radiantName ?: stringResource(R.string.radiant)
+    val direName = s.direName ?: stringResource(R.string.dire)
+    val radiantNw = details.radiantNetWorth ?: 0
+    val direNw = details.direNetWorth ?: 0
+    val hasNw = (details.radiantNetWorth ?: 0) > 0 || (details.direNetWorth ?: 0) > 0
+    val goldLead = radiantNw - direNw
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -224,7 +240,7 @@ private fun MatchScoreCard(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             TeamBlock(
-                name = s.radiantName ?: stringResource(R.string.radiant),
+                name = radiantName,
                 logo = details.radiantLogoUrl,
                 gold = details.radiantNetWorth,
                 modifier = Modifier.weight(1f),
@@ -255,9 +271,37 @@ private fun MatchScoreCard(
                         fontWeight = FontWeight.SemiBold,
                     )
                 }
+                if (hasNw && goldLead != 0) {
+                    Spacer(Modifier.height(8.dp))
+                    val leadTeam = if (goldLead > 0) radiantName else direName
+                    val leadColor = if (goldLead > 0) DotaRadiant else DotaDire
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        GoldCoinIcon(size = 14.dp)
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = stringResource(
+                                R.string.gold_advantage_value,
+                                leadTeam.take(12),
+                                formatGold(kotlin.math.abs(goldLead)),
+                            ),
+                            color = leadColor,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                } else if (hasNw) {
+                    Spacer(Modifier.height(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        GoldCoinIcon(size = 14.dp)
+                        Spacer(Modifier.width(4.dp))
+                        Text("0", color = DotaMuted, fontSize = 12.sp)
+                    }
+                }
             }
             TeamBlock(
-                name = s.direName ?: stringResource(R.string.dire),
+                name = direName,
                 logo = details.direLogoUrl,
                 gold = details.direNetWorth,
                 modifier = Modifier.weight(1f),
@@ -285,12 +329,26 @@ private fun TeamBlock(
         modifier = modifier.clickable(onClick = onClick),
         horizontalAlignment = if (alignEnd) Alignment.End else Alignment.Start,
     ) {
-        AsyncImage(
-            model = logo,
-            contentDescription = name,
-            modifier = Modifier.size(48.dp).clip(RoundedCornerShape(6.dp)),
-            contentScale = ContentScale.Fit,
-        )
+        val logoMod = Modifier
+            .size(48.dp)
+            .clip(RoundedCornerShape(6.dp))
+            .background(Color(0xFF121216))
+        if (!logo.isNullOrBlank()) {
+            AsyncImage(
+                model = logo,
+                contentDescription = name,
+                modifier = logoMod,
+                contentScale = ContentScale.Fit,
+            )
+        } else {
+            Box(logoMod, contentAlignment = Alignment.Center) {
+                Text(
+                    name.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "?",
+                    color = DotaMuted,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        }
         Spacer(Modifier.height(6.dp))
         Text(
             name,
@@ -299,10 +357,43 @@ private fun TeamBlock(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        Text(
-            text = gold?.toString() ?: "—",
-            color = DotaGold,
-            fontSize = 12.sp,
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            GoldCoinIcon(size = 12.dp)
+            Spacer(Modifier.width(4.dp))
+            Text(
+                text = gold?.let { formatGold(it) } ?: "—",
+                color = DotaGold,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+    }
+}
+
+@Composable
+private fun GoldCoinIcon(size: Dp, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier.size(size)) {
+        val r = this.size.minDimension / 2f
+        val center = Offset(this.size.width / 2f, this.size.height / 2f)
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(Color(0xFFFFE08A), Color(0xFFC9A227), Color(0xFF8A6A12)),
+                center = center - Offset(r * 0.25f, r * 0.25f),
+                radius = r * 1.4f,
+            ),
+            radius = r,
+            center = center,
+        )
+        drawCircle(
+            color = Color(0xFFFFF3C4),
+            radius = r * 0.72f,
+            center = center,
+            style = Stroke(width = r * 0.14f),
+        )
+        drawCircle(
+            color = Color(0xFF8A6A12).copy(alpha = 0.55f),
+            radius = r * 0.28f,
+            center = center,
         )
     }
 }
@@ -389,7 +480,7 @@ private fun StatsHeader() {
         Text(stringResource(R.string.col_hero), color = DotaMuted, modifier = Modifier.width(54.dp), fontSize = 11.sp)
         Text(stringResource(R.string.col_player), color = DotaMuted, modifier = Modifier.weight(1f), fontSize = 11.sp)
         Text(stringResource(R.string.col_kda), color = DotaMuted, modifier = Modifier.width(64.dp), fontSize = 11.sp, textAlign = TextAlign.Center)
-        Text(stringResource(R.string.col_nw), color = DotaMuted, modifier = Modifier.width(48.dp), fontSize = 11.sp, textAlign = TextAlign.End)
+        Text(stringResource(R.string.col_nw), color = DotaMuted, modifier = Modifier.width(56.dp), fontSize = 11.sp, textAlign = TextAlign.End)
         Text(stringResource(R.string.col_lh_dn), color = DotaMuted, modifier = Modifier.width(52.dp), fontSize = 11.sp, textAlign = TextAlign.End)
     }
 }
@@ -439,7 +530,7 @@ private fun PlayerStatRow(
                 .clickable { player.accountId?.let(onOpenPlayer) },
         ) {
             Text(
-                player.personaname ?: "Anonymous",
+                player.name,
                 color = Color.White,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
@@ -460,13 +551,23 @@ private fun PlayerStatRow(
             modifier = Modifier.width(64.dp),
             textAlign = TextAlign.Center,
         )
-        Text(
-            "${player.netWorth ?: "—"}",
-            color = DotaGold,
-            fontSize = 12.sp,
-            modifier = Modifier.width(48.dp),
-            textAlign = TextAlign.End,
-        )
+        Row(
+            modifier = Modifier.width(56.dp),
+            horizontalArrangement = Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (player.netWorth != null) {
+                GoldCoinIcon(size = 10.dp)
+                Spacer(Modifier.width(2.dp))
+            }
+            Text(
+                player.netWorth?.let { formatGold(it) } ?: "—",
+                color = DotaGold,
+                fontSize = 12.sp,
+                textAlign = TextAlign.End,
+                maxLines = 1,
+            )
+        }
         Text(
             "${player.lastHits ?: 0}/${player.denies ?: 0}",
             color = DotaMuted,
@@ -483,3 +584,6 @@ private fun formatDurationRu(seconds: Int?): String {
     val s = seconds % 60
     return "${m}m ${s}s"
 }
+
+private fun formatGold(value: Int): String =
+    NumberFormat.getIntegerInstance(Locale.getDefault()).format(value)

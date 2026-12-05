@@ -2,13 +2,16 @@ package com.dotacompanion.domain.repository
 
 import com.dotacompanion.domain.model.GameItem
 import com.dotacompanion.domain.model.Hero
+import com.dotacompanion.domain.model.LeaderboardRegion
 import com.dotacompanion.domain.model.LiveGame
 import com.dotacompanion.domain.model.MatchDetails
+import com.dotacompanion.domain.model.MatchSummary
 import com.dotacompanion.domain.model.NewsArticle
 import com.dotacompanion.domain.model.NewsSource
 import com.dotacompanion.domain.model.PatchIndexEntry
 import com.dotacompanion.domain.model.PatchNotes
 import com.dotacompanion.domain.model.PlayerDetails
+import com.dotacompanion.domain.model.RegionLeaderboard
 import com.dotacompanion.domain.model.TeamDetails
 import com.dotacompanion.domain.model.TeamSummary
 import com.dotacompanion.domain.model.Tournament
@@ -25,6 +28,7 @@ interface TournamentRepository {
 interface TeamRepository {
     suspend fun searchTeams(query: String): Result<List<TeamSummary>>
     suspend fun getTeam(teamId: Long): Result<TeamDetails>
+    suspend fun getTeamMatches(teamId: Long, offset: Int, limit: Int = 20): Result<List<MatchSummary>>
     suspend fun getProTeams(): Result<List<TeamSummary>>
 }
 
@@ -37,6 +41,7 @@ interface PlayerRepository {
 interface MatchRepository {
     suspend fun getMatch(matchId: Long): Result<MatchDetails>
     suspend fun getLiveGames(): Result<List<LiveGame>>
+    suspend fun getRecentProMatches(): Result<List<com.dotacompanion.domain.model.MatchSummary>>
 }
 
 interface NewsRepository {
@@ -49,6 +54,10 @@ interface WikiRepository {
     suspend fun getItems(): Result<List<GameItem>>
     suspend fun getPatchIndex(): Result<List<PatchIndexEntry>>
     suspend fun getPatchNotes(patch: String): Result<PatchNotes>
+    suspend fun getLeaderboard(
+        region: LeaderboardRegion,
+        forceRefresh: Boolean = false,
+    ): Result<RegionLeaderboard>
 }
 
 interface PreferencesRepository {
@@ -56,13 +65,22 @@ interface PreferencesRepository {
     val favoriteTeamIds: Flow<Set<Long>>
     val favorites: Flow<Set<com.dotacompanion.domain.model.FavoriteRef>>
     val notificationsEnabled: Flow<Boolean>
+    val notificationSettings: Flow<com.dotacompanion.domain.model.NotificationSettings>
     val pollIntervalMinutes: Flow<Int>
+    val pastTournamentsDays: Flow<Int>
     val languageTag: Flow<String>
 
     suspend fun setNewsSourceEnabled(source: NewsSource, enabled: Boolean)
     suspend fun toggleFavoriteTeam(teamId: Long)
     suspend fun toggleFavorite(ref: com.dotacompanion.domain.model.FavoriteRef)
     suspend fun setNotificationsEnabled(enabled: Boolean)
+    suspend fun setNotificationLiveEnabled(enabled: Boolean)
+    suspend fun setNotificationUpcomingEnabled(enabled: Boolean)
+    suspend fun setNotificationResultsEnabled(enabled: Boolean)
+    suspend fun setNotificationFavoriteOnly(enabled: Boolean)
     suspend fun setPollIntervalMinutes(minutes: Int)
+    suspend fun setPastTournamentsDays(days: Int)
     suspend fun setLanguageTag(tag: String)
+    suspend fun getNotifiedAlertKeys(): Set<String>
+    suspend fun addNotifiedAlertKeys(keys: Set<String>)
 }

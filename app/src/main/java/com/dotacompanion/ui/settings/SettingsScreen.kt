@@ -5,13 +5,16 @@ import android.content.Context
 import android.content.res.Configuration
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -39,12 +42,15 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.dotacompanion.R
 import com.dotacompanion.domain.model.NewsSource
+import com.dotacompanion.domain.model.NotificationSettings
 import com.dotacompanion.domain.repository.PreferencesRepository
 import com.dotacompanion.ui.components.DotaPanel
 import com.dotacompanion.ui.components.SectionTitle
 import com.dotacompanion.ui.components.SourceBadge
+import com.dotacompanion.ui.theme.DotaButtonBorder
 import com.dotacompanion.ui.theme.DotaCream
 import com.dotacompanion.ui.theme.DotaGold
+import com.dotacompanion.ui.theme.DotaHairline
 import com.dotacompanion.ui.theme.DotaMuted
 import com.dotacompanion.work.LiveMatchWorker
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -60,12 +66,12 @@ class SettingsViewModel @Inject constructor(
 ) : ViewModel() {
     val enabledSources = preferencesRepository.enabledNewsSources
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), NewsSource.entries.toSet())
-    val notifications = preferencesRepository.notificationsEnabled
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
-    val interval = preferencesRepository.pollIntervalMinutes
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 15)
+    val notificationSettings = preferencesRepository.notificationSettings
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), NotificationSettings())
     val language = preferencesRepository.languageTag
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), "system")
+    val pastTournamentsDays = preferencesRepository.pastTournamentsDays
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 30)
 
     fun setSource(source: NewsSource, enabled: Boolean) {
         viewModelScope.launch { preferencesRepository.setNewsSourceEnabled(source, enabled) }
@@ -75,8 +81,28 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch { preferencesRepository.setNotificationsEnabled(enabled) }
     }
 
+    fun setNotifyLive(enabled: Boolean) {
+        viewModelScope.launch { preferencesRepository.setNotificationLiveEnabled(enabled) }
+    }
+
+    fun setNotifyUpcoming(enabled: Boolean) {
+        viewModelScope.launch { preferencesRepository.setNotificationUpcomingEnabled(enabled) }
+    }
+
+    fun setNotifyResults(enabled: Boolean) {
+        viewModelScope.launch { preferencesRepository.setNotificationResultsEnabled(enabled) }
+    }
+
+    fun setFavoriteOnly(enabled: Boolean) {
+        viewModelScope.launch { preferencesRepository.setNotificationFavoriteOnly(enabled) }
+    }
+
     fun setInterval(minutes: Int) {
         viewModelScope.launch { preferencesRepository.setPollIntervalMinutes(minutes) }
+    }
+
+    fun setPastTournamentsDays(days: Int) {
+        viewModelScope.launch { preferencesRepository.setPastTournamentsDays(days) }
     }
 
     fun setLanguage(tag: String) {
@@ -87,13 +113,14 @@ class SettingsViewModel @Inject constructor(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
-    onBack: () -> Unit,
+    onBack: (() -> Unit)? = null,
+    onOpenFavorites: (() -> Unit)? = null,
     viewModel: SettingsViewModel = hiltViewModel(),
 ) {
     val sources by viewModel.enabledSources.collectAsStateWithLifecycle()
-    val notifications by viewModel.notifications.collectAsStateWithLifecycle()
-    val interval by viewModel.interval.collectAsStateWithLifecycle()
+    val notif by viewModel.notificationSettings.collectAsStateWithLifecycle()
     val language by viewModel.language.collectAsStateWithLifecycle()
+    val pastDays by viewModel.pastTournamentsDays.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -101,8 +128,10 @@ fun SettingsScreen(
         TopAppBar(
             title = { Text(stringResource(R.string.settings)) },
             navigationIcon = {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, null, tint = DotaCream)
+                if (onBack != null) {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, null, tint = DotaCream)
+                    }
                 }
             },
             colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
@@ -113,6 +142,149 @@ fun SettingsScreen(
                 .verticalScroll(rememberScrollState())
                 .padding(16.dp),
         ) {
+            if (onOpenFavorites != null) {
+                DotaPanel(onClick = onOpenFavorites, modifier = Modifier.padding(bottom = 12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.Star, null, tint = DotaGold)
+                        Text(
+                            stringResource(R.string.nav_favorites),
+                            color = DotaCream,
+                            style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.padding(start = 10.dp),
+                        )
+                    }
+                    Text(
+                        stringResource(R.string.settings_favorites_hint),
+                        color = DotaMuted,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
+            }
+
+            SectionTitle(stringResource(R.string.notifications))
+            Text(
+                stringResource(R.string.notifications_hint),
+                color = DotaMuted,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.padding(bottom = 8.dp),
+            )
+            DotaPanel {
+                NotifySwitchRow(
+                    label = stringResource(R.string.notifications_master),
+                    checked = notif.masterEnabled,
+                    onCheckedChange = {
+                        viewModel.setNotifications(it)
+                        scope.launch {
+                            LiveMatchWorker.syncSchedule(
+                                context,
+                                notif.copy(masterEnabled = it),
+                            )
+                        }
+                    },
+                )
+                if (notif.masterEnabled) {
+                    Spacer(Modifier.height(8.dp))
+                    NotifySwitchRow(
+                        label = stringResource(R.string.notify_live),
+                        subtitle = stringResource(R.string.notify_live_hint),
+                        checked = notif.liveMatches,
+                        onCheckedChange = {
+                            viewModel.setNotifyLive(it)
+                            scope.launch {
+                                LiveMatchWorker.syncSchedule(context, notif.copy(liveMatches = it))
+                            }
+                        },
+                    )
+                    NotifySwitchRow(
+                        label = stringResource(R.string.notify_upcoming),
+                        subtitle = stringResource(R.string.notify_upcoming_hint),
+                        checked = notif.upcomingMatches,
+                        onCheckedChange = {
+                            viewModel.setNotifyUpcoming(it)
+                            scope.launch {
+                                LiveMatchWorker.syncSchedule(
+                                    context,
+                                    notif.copy(upcomingMatches = it),
+                                )
+                            }
+                        },
+                    )
+                    NotifySwitchRow(
+                        label = stringResource(R.string.notify_results),
+                        subtitle = stringResource(R.string.notify_results_hint),
+                        checked = notif.matchResults,
+                        onCheckedChange = {
+                            viewModel.setNotifyResults(it)
+                            scope.launch {
+                                LiveMatchWorker.syncSchedule(
+                                    context,
+                                    notif.copy(matchResults = it),
+                                )
+                            }
+                        },
+                    )
+                    NotifySwitchRow(
+                        label = stringResource(R.string.notify_favorites_only),
+                        subtitle = stringResource(R.string.notify_favorites_only_hint),
+                        checked = notif.favoriteOnly,
+                        onCheckedChange = viewModel::setFavoriteOnly,
+                    )
+                    Text(
+                        "${stringResource(R.string.notification_interval)}: ${notif.pollIntervalMinutes}",
+                        color = DotaMuted,
+                        modifier = Modifier.padding(top = 12.dp),
+                    )
+                    Slider(
+                        value = notif.pollIntervalMinutes.toFloat(),
+                        onValueChange = {
+                            val minutes = it.toInt().coerceIn(15, 60)
+                            viewModel.setInterval(minutes)
+                            if (notif.masterEnabled) {
+                                LiveMatchWorker.enqueue(context, minutes)
+                            }
+                        },
+                        valueRange = 15f..60f,
+                        steps = 8,
+                    )
+                }
+            }
+
+            SectionTitle(stringResource(R.string.past_tournaments_window))
+            Text(
+                stringResource(R.string.past_tournaments_window_hint),
+                color = DotaMuted,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.padding(bottom = 8.dp),
+            )
+            DotaPanel(modifier = Modifier.padding(bottom = 12.dp)) {
+                Text(
+                    stringResource(R.string.past_tournaments_days, pastDays),
+                    color = DotaCream,
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                val options = listOf(14, 30, 60, 90)
+                Slider(
+                    value = options.indexOf(pastDays).coerceAtLeast(0).toFloat(),
+                    onValueChange = { idx ->
+                        options.getOrNull(idx.toInt().coerceIn(0, options.lastIndex))
+                            ?.let(viewModel::setPastTournamentsDays)
+                    },
+                    valueRange = 0f..(options.lastIndex.toFloat()),
+                    steps = options.size - 2,
+                )
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    options.forEach { days ->
+                        Text(
+                            "$days",
+                            color = if (days == pastDays) DotaGold else DotaMuted,
+                            style = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+
             SectionTitle(stringResource(R.string.news_sources))
             NewsSource.entries.forEach { source ->
                 DotaPanel(modifier = Modifier.padding(bottom = 8.dp)) {
@@ -123,50 +295,15 @@ fun SettingsScreen(
                         Checkbox(
                             checked = source in sources,
                             onCheckedChange = { viewModel.setSource(source, it) },
-                            colors = CheckboxDefaults.colors(checkedColor = DotaGold),
+                            colors = CheckboxDefaults.colors(
+                                checkedColor = DotaButtonBorder,
+                                checkmarkColor = DotaCream,
+                                uncheckedColor = DotaMuted,
+                            ),
                         )
                         SourceBadge(source.displayName, Color(source.colorArgb))
                     }
                 }
-            }
-
-            SectionTitle(stringResource(R.string.notifications))
-            DotaPanel {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        stringResource(R.string.notifications),
-                        color = DotaCream,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Switch(
-                        checked = notifications,
-                        onCheckedChange = {
-                            viewModel.setNotifications(it)
-                            scope.launch {
-                                if (it) LiveMatchWorker.enqueue(context, interval)
-                                else LiveMatchWorker.cancel(context)
-                            }
-                        },
-                        colors = SwitchDefaults.colors(checkedTrackColor = DotaGold),
-                    )
-                }
-                Text(
-                    "${stringResource(R.string.notification_interval)}: $interval",
-                    color = DotaMuted,
-                    modifier = Modifier.padding(top = 8.dp),
-                )
-                Slider(
-                    value = interval.toFloat(),
-                    onValueChange = {
-                        val minutes = it.toInt().coerceIn(5, 60)
-                        viewModel.setInterval(minutes)
-                        if (notifications) {
-                            LiveMatchWorker.enqueue(context, minutes)
-                        }
-                    },
-                    valueRange = 5f..60f,
-                    steps = 10,
-                )
             }
 
             SectionTitle(stringResource(R.string.language))
@@ -191,13 +328,53 @@ fun SettingsScreen(
                 }
             }
 
+            SectionTitle(stringResource(R.string.cache_background))
+            Text(
+                stringResource(R.string.cache_background_hint),
+                color = DotaMuted,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+
             Text(
                 stringResource(R.string.about_keys),
                 color = DotaMuted,
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.padding(top = 16.dp),
             )
+            Spacer(Modifier.height(24.dp))
         }
+    }
+}
+
+@Composable
+private fun NotifySwitchRow(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    subtitle: String? = null,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f).padding(end = 8.dp)) {
+            Text(label, color = DotaCream)
+            if (subtitle != null) {
+                Text(subtitle, color = DotaMuted, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedTrackColor = DotaButtonBorder,
+                checkedThumbColor = DotaCream,
+                uncheckedTrackColor = DotaHairline,
+                uncheckedThumbColor = DotaMuted,
+            ),
+        )
     }
 }
 
