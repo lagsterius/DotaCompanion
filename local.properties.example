@@ -1,0 +1,10 @@
+## Copy this file to local.properties and fill in keys.
+## local.properties is gitignored.
+
+## Required for Gradle to find the Android SDK:
+sdk.dir=C\:\\Users\\YOUR_USER\\AppData\\Local\\Android\\Sdk
+
+## Optional / recommended free API keys:
+STEAM_API_KEY=
+OPENDOTA_API_KEY=
+LIQUIPEDIA_API_KEY=

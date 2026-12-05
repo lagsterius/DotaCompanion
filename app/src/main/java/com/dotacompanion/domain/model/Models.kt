@@ -1,0 +1,243 @@
+package com.dotacompanion.domain.model
+
+data class Tournament(
+    val id: String,
+    val name: String,
+    val status: TournamentStatus,
+    val tier: String? = null,
+    val startDate: String? = null,
+    val endDate: String? = null,
+    val prizePool: String? = null,
+    val organizer: String? = null,
+    val location: String? = null,
+    val format: String? = null,
+    val series: String? = null,
+    val imageUrl: String? = null,
+    val liquipediaUrl: String? = null,
+    val source: DataSource = DataSource.OPENDOTA,
+)
+
+enum class TournamentStatus { PAST, RUNNING, UPCOMING, UNKNOWN }
+
+enum class DataSource { LIQUIPEDIA, OPENDOTA }
+
+data class TournamentDetails(
+    val tournament: Tournament,
+    val teams: List<TeamSummary> = emptyList(),
+    val matches: List<MatchSummary> = emptyList(),
+    val standings: List<StandingRow> = emptyList(),
+    val bracketNote: String? = null,
+)
+
+data class StandingRow(
+    val place: String,
+    val teamName: String,
+    val teamId: String? = null,
+    val points: String? = null,
+    val prize: String? = null,
+)
+
+data class TeamSummary(
+    val id: Long,
+    val name: String,
+    val tag: String? = null,
+    val logoUrl: String? = null,
+    val rating: Double? = null,
+    val wins: Int? = null,
+    val losses: Int? = null,
+)
+
+data class TeamDetails(
+    val summary: TeamSummary,
+    val players: List<PlayerSummary> = emptyList(),
+    val recentMatches: List<MatchSummary> = emptyList(),
+    val heroes: List<HeroStat> = emptyList(),
+)
+
+data class PlayerSummary(
+    val accountId: Long,
+    val name: String,
+    val avatarUrl: String? = null,
+    val personaname: String? = null,
+    val countryCode: String? = null,
+    val isCurrent: Boolean = true,
+)
+
+data class PlayerDetails(
+    val summary: PlayerSummary,
+    val wins: Int? = null,
+    val losses: Int? = null,
+    val rankTier: Int? = null,
+    val recentMatches: List<MatchSummary> = emptyList(),
+    val heroes: List<HeroStat> = emptyList(),
+    val peers: List<PeerStat> = emptyList(),
+)
+
+data class PeerStat(
+    val accountId: Long,
+    val name: String,
+    val withGames: Int,
+    val withWin: Int,
+    val avatarUrl: String? = null,
+)
+
+data class MatchSummary(
+    val matchId: Long,
+    val radiantName: String? = null,
+    val direName: String? = null,
+    val radiantScore: Int? = null,
+    val direScore: Int? = null,
+    val radiantWin: Boolean? = null,
+    val duration: Int? = null,
+    val startTime: Long? = null,
+    val leagueName: String? = null,
+    val heroId: Int? = null,
+    val kills: Int? = null,
+    val deaths: Int? = null,
+    val assists: Int? = null,
+    val playerSlot: Int? = null,
+)
+
+data class MatchDetails(
+    val summary: MatchSummary,
+    val radiantTeamId: Long? = null,
+    val direTeamId: Long? = null,
+    val players: List<MatchPlayer> = emptyList(),
+)
+
+data class MatchPlayer(
+    val accountId: Long?,
+    val personaname: String?,
+    val heroId: Int,
+    val kills: Int,
+    val deaths: Int,
+    val assists: Int,
+    val netWorth: Int?,
+    val goldPerMin: Int?,
+    val xpPerMin: Int?,
+    val item0: Int?,
+    val item1: Int?,
+    val item2: Int?,
+    val item3: Int?,
+    val item4: Int?,
+    val item5: Int?,
+    val isRadiant: Boolean,
+)
+
+data class LiveGame(
+    val matchId: Long?,
+    val radiantScore: Int,
+    val direScore: Int,
+    val radiantLead: Int?,
+    val gameTime: Int?,
+    val radiantTeamName: String?,
+    val direTeamName: String?,
+    val radiantTeamId: Long?,
+    val direTeamId: Long?,
+    val spectators: Int?,
+    val buildingState: Int? = null,
+    val players: List<LivePlayer> = emptyList(),
+)
+
+data class LivePlayer(
+    val accountId: Long?,
+    val name: String?,
+    val heroId: Int?,
+    val team: Int?,
+)
+
+data class NewsArticle(
+    val id: String,
+    val title: String,
+    val summary: String?,
+    val url: String,
+    val publishedAt: Long,
+    val source: NewsSource,
+    val imageUrl: String? = null,
+)
+
+enum class NewsSource(
+    val id: String,
+    val displayName: String,
+    val colorArgb: Long,
+) {
+    STEAM("steam", "Steam", 0xFF1B2838),
+    DOTA_BLOG("dota_blog", "Dota Blog", 0xFFB91C1C),
+    DOT_ESPORTS("dot_esports", "Dot Esports", 0xFF2563EB),
+    JOIN_DOTA("join_dota", "JoinDota", 0xFF059669),
+    GOSU_GAMERS("gosu_gamers", "GosuGamers", 0xFFD97706);
+
+    companion object {
+        fun fromId(id: String): NewsSource? = entries.find { it.id == id }
+    }
+}
+
+data class Hero(
+    val id: Int,
+    val name: String,
+    val localizedName: String,
+    val primaryAttr: String?,
+    val attackType: String?,
+    val roles: List<String> = emptyList(),
+    val img: String? = null,
+    val icon: String? = null,
+    val baseHealth: Int? = null,
+    val baseMana: Int? = null,
+    val baseStr: Double? = null,
+    val baseAgi: Double? = null,
+    val baseInt: Double? = null,
+    val moveSpeed: Int? = null,
+    val winRate: Double? = null,
+    val pickRate: Double? = null,
+)
+
+data class GameItem(
+    val id: Int,
+    val key: String,
+    val name: String,
+    val cost: Int?,
+    val hint: List<String> = emptyList(),
+    val img: String? = null,
+    val notes: String? = null,
+    val components: List<String>? = null,
+)
+
+data class PatchNotes(
+    val patch: String,
+    val version: String?,
+    val general: List<String> = emptyList(),
+    val heroes: List<PatchHeroChange> = emptyList(),
+    val items: List<PatchItemChange> = emptyList(),
+)
+
+data class PatchHeroChange(
+    val key: String,
+    val heroId: Int?,
+    val name: String?,
+    val general: List<String> = emptyList(),
+    val talents: List<String> = emptyList(),
+)
+
+data class PatchItemChange(
+    val key: String,
+    val notes: List<String> = emptyList(),
+)
+
+data class PatchIndexEntry(
+    val patch: String,
+    val version: String?,
+    val heroesChanged: Int?,
+    val itemsChanged: Int?,
+)
+
+data class HeroStat(
+    val heroId: Int,
+    val games: Int,
+    val wins: Int,
+)
+
+sealed interface UiError {
+    data object Network : UiError
+    data object RateLimit : UiError
+    data class Message(val text: String) : UiError
+}
