@@ -1,5 +1,6 @@
 package com.dotacompanion.data.opendota
 
+import com.dotacompanion.domain.model.DataSource
 import com.dotacompanion.domain.model.MatchDetails
 import com.dotacompanion.domain.model.PlayerDetails
 import com.dotacompanion.domain.model.PlayerSummary
@@ -23,42 +24,111 @@ import kotlinx.coroutines.withContext
 class OpenDotaTournamentRepository @Inject constructor(
     private val api: OpenDotaApi,
 ) {
+    /**
+     * Avoid /leagues (10k+ rows, often OOMs on device). Build tournament lists from /proMatches.
+     */
     suspend fun getLeaguesAsTournaments(status: TournamentStatus): Result<List<Tournament>> =
         runCatchingApi {
-            val leagues = api.getLeagues()
-            val sorted = leagues
-                .filter { !it.name.isNullOrBlank() }
-                .sortedByDescending { it.leagueid ?: 0 }
+            val matches = api.getProMatches()
+            val now = System.currentTimeMillis() / 1000
+            val byLeague = matches
+                .filter { (it.leagueid ?: 0) > 0 && !it.leagueName.isNullOrBlank() }
+                .groupBy { it.leagueid!! }
+
+            val tournaments = byLeague.map { (leagueId, leagueMatches) ->
+                val latest = leagueMatches.maxByOrNull { it.startTime ?: 0L }
+                val oldest = leagueMatches.minByOrNull { it.startTime ?: 0L }
+                val latestStart = latest?.startTime ?: 0L
+                val ageHours = (now - latestStart) / 3600.0
+                val derivedStatus = when {
+                    ageHours <= 36 -> TournamentStatus.RUNNING
+                    ageHours <= 24 * 14 -> TournamentStatus.PAST
+                    else -> TournamentStatus.PAST
+                }
+                Tournament(
+                    id = leagueId.toString(),
+                    name = latest?.leagueName ?: "League $leagueId",
+                    status = derivedStatus,
+                    tier = "professional",
+                    startDate = oldest?.startTime?.let { formatEpoch(it) },
+                    endDate = latest?.startTime?.let { formatEpoch(it) },
+                    source = DataSource.OPENDOTA,
+                )
+            }.sortedByDescending { it.id.toIntOrNull() ?: 0 }
+
             when (status) {
-                TournamentStatus.RUNNING -> sorted.take(40).map {
-                    it.toTournament(TournamentStatus.RUNNING)
+                TournamentStatus.RUNNING -> {
+                    val running = tournaments.filter { it.status == TournamentStatus.RUNNING }
+                    running.ifEmpty { tournaments.take(15) }
                 }
-                TournamentStatus.UPCOMING -> sorted.drop(40).take(40).map {
-                    it.toTournament(TournamentStatus.UPCOMING)
+                TournamentStatus.UPCOMING -> {
+                    // Without Liquipedia calendar, surface newest leagues as "watch next"
+                    tournaments.take(20).map { it.copy(status = TournamentStatus.UPCOMING) }
                 }
-                TournamentStatus.PAST -> sorted.drop(80).take(80).map {
-                    it.toTournament(TournamentStatus.PAST)
-                }
-                TournamentStatus.UNKNOWN -> sorted.take(100).map {
-                    it.toTournament(TournamentStatus.UNKNOWN)
-                }
+                TournamentStatus.PAST -> tournaments.filter { it.status == TournamentStatus.PAST }
+                    .ifEmpty { tournaments.drop(5) }
+                TournamentStatus.UNKNOWN -> tournaments
             }
         }
 
     suspend fun getLeagueDetails(id: String): Result<TournamentDetails> = runCatchingApi {
         val leagueId = id.toInt()
         coroutineScope {
-            val league = async { api.getLeague(leagueId) }
-            val matches = async { runCatching { api.getLeagueMatches(leagueId) }.getOrDefault(emptyList()) }
+            val league = async {
+                runCatching { api.getLeague(leagueId) }.getOrNull()
+            }
+            val matches = async {
+                runCatching { api.getLeagueMatches(leagueId) }.getOrElse {
+                    api.getProMatches().filter { it.leagueid == leagueId }.map {
+                        LeagueMatchDto(
+                            matchId = it.matchId,
+                            duration = it.duration,
+                            startTime = it.startTime,
+                            radiantTeamId = it.radiantTeamId,
+                            radiantName = it.radiantName,
+                            direTeamId = it.direTeamId,
+                            direName = it.direName,
+                            radiantScore = it.radiantScore,
+                            direScore = it.direScore,
+                            radiantWin = it.radiantWin,
+                            leagueName = it.leagueName,
+                        )
+                    }
+                }
+            }
             val teams = async { runCatching { api.getLeagueTeams(leagueId) }.getOrDefault(emptyList()) }
             val l = league.await()
+            val matchList = matches.await()
             TournamentDetails(
-                tournament = l.toTournament(TournamentStatus.UNKNOWN),
-                teams = teams.await().map { it.toSummary() },
-                matches = matches.await().take(50).map { it.toSummary() },
+                tournament = l?.toTournament(TournamentStatus.UNKNOWN)
+                    ?: Tournament(
+                        id = id,
+                        name = matchList.firstOrNull()?.leagueName ?: "League $id",
+                        status = TournamentStatus.UNKNOWN,
+                        source = DataSource.OPENDOTA,
+                    ),
+                teams = teams.await().map { it.toSummary() }.ifEmpty {
+                    matchList.flatMap {
+                        listOfNotNull(
+                            it.radiantTeamId?.let { tid ->
+                                TeamSummary(id = tid, name = it.radiantName ?: "Team $tid")
+                            },
+                            it.direTeamId?.let { tid ->
+                                TeamSummary(id = tid, name = it.direName ?: "Team $tid")
+                            },
+                        )
+                    }.distinctBy { it.id }
+                },
+                matches = matchList.take(50).map { it.toSummary() },
                 bracketNote = "Bracket data requires Liquipedia API key.",
             )
         }
+    }
+
+    private fun formatEpoch(epochSec: Long): String {
+        val millis = epochSec * 1000
+        val fmt = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+        return fmt.format(java.util.Date(millis))
     }
 }
 
@@ -176,8 +246,62 @@ class OpenDotaMatchRepository @Inject constructor(
 
     override suspend fun getLiveGames(): Result<List<com.dotacompanion.domain.model.LiveGame>> =
         runCatchingApi {
-            api.getLive().map { it.toDomain() }
-                .sortedByDescending { it.spectators ?: 0 }
+            coroutineScope {
+                val liveDeferred = async { api.getLive() }
+                val proDeferred = async { runCatching { api.getProMatches() }.getOrDefault(emptyList()) }
+                val live = liveDeferred.await()
+                val pro = proDeferred.await()
+                val leagueNames = pro
+                    .mapNotNull { m -> m.leagueid?.let { id -> id to (m.leagueName ?: return@mapNotNull null) } }
+                    .toMap()
+                val seriesWins = pro
+                    .filter { (it.seriesId ?: 0L) > 0L }
+                    .groupBy { it.seriesId!! }
+                    .mapValues { (_, games) ->
+                        var radiant = 0
+                        var dire = 0
+                        // Approximate: count radiant_win vs team orientation of first game
+                        games.forEach { g ->
+                            if (g.radiantWin == true) radiant++ else if (g.radiantWin == false) dire++
+                        }
+                        radiant to dire
+                    }
+
+                live
+                    .filter {
+                        (it.teamIdRadiant ?: 0) > 0 ||
+                            (it.teamIdDire ?: 0) > 0 ||
+                            !it.teamNameRadiant.isNullOrBlank() ||
+                            !it.teamNameDire.isNullOrBlank() ||
+                            (it.spectators ?: 0) > 50
+                    }
+                    .map { dto ->
+                        val series = dto.seriesId?.let { seriesWins[it] }
+                        // Recompute series wins for matching team ids when possible
+                        val seriesPair = dto.seriesId?.let { sid ->
+                            val games = pro.filter { it.seriesId == sid }
+                            if (games.isEmpty()) return@let series
+                            var a = 0
+                            var b = 0
+                            games.forEach { g ->
+                                val radiantIsA = g.radiantTeamId == dto.teamIdRadiant
+                                when {
+                                    g.radiantWin == true && radiantIsA -> a++
+                                    g.radiantWin == true && !radiantIsA -> b++
+                                    g.radiantWin == false && radiantIsA -> b++
+                                    g.radiantWin == false && !radiantIsA -> a++
+                                }
+                            }
+                            a to b
+                        } ?: series
+                        dto.toDomain(
+                            leagueName = dto.leagueId?.let { leagueNames[it] },
+                            seriesRadiantWins = seriesPair?.first,
+                            seriesDireWins = seriesPair?.second,
+                        )
+                    }
+                    .sortedByDescending { it.spectators ?: 0 }
+            }
         }
 }
 

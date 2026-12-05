@@ -43,47 +43,72 @@ class NewsRepositoryImpl @Inject constructor(
         }
 
     private fun fetchSource(source: NewsSource): List<NewsArticle> = when (source) {
-        NewsSource.STEAM -> fetchSteamNews()
-        NewsSource.DOTA_BLOG -> parseRss(
-            url = "https://blog.dota2.com/feed/",
-            source = source,
+        NewsSource.STEAM -> fetchSteamNews().ifEmpty {
+            parseRss("https://store.steampowered.com/feeds/news/app/570/", source)
+        }
+        NewsSource.DOTA_BLOG -> parseFirstWorking(
+            source,
+            "https://store.steampowered.com/feeds/news/app/570/",
+            googleNewsQuery("dota2.com OR blog.dota2.com dota"),
         )
-        NewsSource.DOT_ESPORTS -> parseRss(
-            url = "https://dotesports.com/dota-2/feed",
-            source = source,
+        NewsSource.DOT_ESPORTS -> parseFirstWorking(
+            source,
+            "https://dotesports.com/dota-2/feed",
+            googleNewsQuery("site:dotesports.com dota"),
+            "https://www.reddit.com/r/DotA2/.rss",
         )
-        NewsSource.JOIN_DOTA -> parseRss(
-            url = "https://www.joindota.com/en/news?format=feed&type=rss",
-            source = source,
+        NewsSource.JOIN_DOTA -> parseFirstWorking(
+            source,
+            "https://www.joindota.com/en/news?format=feed&type=rss",
+            googleNewsQuery("site:joindota.com OR joindota dota"),
         )
-        NewsSource.GOSU_GAMERS -> parseRss(
-            url = "https://www.gosugamers.net/dota2/news/rss",
-            source = source,
+        NewsSource.GOSU_GAMERS -> parseFirstWorking(
+            source,
+            "https://www.gosugamers.net/dota2/news/rss",
+            "https://www.gosugamers.net/dota2/rss",
+            googleNewsQuery("site:gosugamers.net dota2"),
         )
+    }
+
+    private fun googleNewsQuery(query: String): String =
+        "https://news.google.com/rss/search?q=${java.net.URLEncoder.encode(query, Charsets.UTF_8)}&hl=en-US&gl=US&ceid=US:en"
+
+    private fun parseFirstWorking(source: NewsSource, vararg urls: String): List<NewsArticle> {
+        for (url in urls) {
+            val articles = runCatching { parseRss(url, source) }.getOrDefault(emptyList())
+            if (articles.isNotEmpty()) return articles
+        }
+        return emptyList()
     }
 
     private fun fetchSteamNews(): List<NewsArticle> {
         val keyParam = BuildConfig.STEAM_API_KEY.takeIf { it.isNotBlank() }?.let { "&key=$it" }.orEmpty()
         val url =
-            "https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/?appid=570&count=30&maxlength=300$keyParam"
+            "https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/?appid=570&count=40&maxlength=0$keyParam"
         val body = httpGet(url)
         val parsed = json.decodeFromString(SteamNewsResponse.serializer(), body)
         return parsed.appnews?.newsitems.orEmpty().map {
+            val html = it.contents.orEmpty()
             NewsArticle(
                 id = "steam-${it.gid}",
                 title = it.title.orEmpty(),
-                summary = it.contents?.stripHtml(),
+                summary = html.stripHtml().take(280),
+                contentHtml = html.ifBlank { null },
                 url = it.url ?: "https://store.steampowered.com/news/app/570",
                 publishedAt = (it.date ?: 0L) * 1000,
                 source = NewsSource.STEAM,
+                imageUrl = html.extractFirstImageUrl(),
             )
         }
     }
 
     private fun parseRss(url: String, source: NewsSource): List<NewsArticle> {
         val xml = httpGet(url)
+        if (xml.contains("<html", ignoreCase = true) && !xml.contains("<rss") && !xml.contains("<feed")) {
+            return emptyList()
+        }
         val factory = XmlPullParserFactory.newInstance()
-        factory.isNamespaceAware = false
+        factory.isNamespaceAware = true
         val parser = factory.newPullParser()
         parser.setInput(xml.reader())
 
@@ -93,46 +118,73 @@ class NewsRepositoryImpl @Inject constructor(
         var title: String? = null
         var link: String? = null
         var description: String? = null
+        var content: String? = null
         var pubDate: String? = null
         var guid: String? = null
+        var enclosureUrl: String? = null
+        var mediaThumb: String? = null
 
         while (event != XmlPullParser.END_DOCUMENT) {
+            val rawName = parser.name?.substringAfter(':') ?: parser.name
             when (event) {
                 XmlPullParser.START_TAG -> {
-                    when (parser.name.lowercase(Locale.US)) {
+                    when (rawName?.lowercase(Locale.US)) {
                         "item", "entry" -> {
                             inItem = true
                             title = null
                             link = null
                             description = null
+                            content = null
                             pubDate = null
                             guid = null
+                            enclosureUrl = null
+                            mediaThumb = null
                         }
                         "title" -> if (inItem) title = parser.nextText()
                         "link" -> if (inItem) {
                             val href = parser.getAttributeValue(null, "href")
-                            link = href ?: parser.nextText()
+                            link = href ?: runCatching { parser.nextText() }.getOrNull() ?: link
                         }
-                        "description", "summary", "content" -> if (inItem) {
+                        "description", "summary" -> if (inItem) {
                             description = parser.nextText()
                         }
-                        "pubdate", "published", "updated" -> if (inItem) {
+                        "encoded", "content" -> if (inItem) {
+                            content = parser.nextText()
+                        }
+                        "pubdate", "published", "updated", "date" -> if (inItem) {
                             pubDate = parser.nextText()
                         }
                         "guid", "id" -> if (inItem) guid = parser.nextText()
+                        "enclosure" -> if (inItem) {
+                            val type = parser.getAttributeValue(null, "type").orEmpty()
+                            val href = parser.getAttributeValue(null, "url")
+                            if (href != null && (type.startsWith("image") || href.isImageUrl())) {
+                                enclosureUrl = href
+                            }
+                        }
+                        "thumbnail", "content" -> if (inItem) {
+                            val href = parser.getAttributeValue(null, "url")
+                                ?: parser.getAttributeValue(null, "href")
+                            if (href != null && href.isImageUrl()) mediaThumb = href
+                        }
                     }
                 }
                 XmlPullParser.END_TAG -> {
-                    if ((parser.name.equals("item", true) || parser.name.equals("entry", true)) && inItem) {
+                    if ((rawName.equals("item", true) || rawName.equals("entry", true)) && inItem) {
                         val articleUrl = link?.trim().orEmpty()
                         if (title != null && articleUrl.isNotBlank()) {
+                            val html = content ?: description
                             articles += NewsArticle(
                                 id = guid ?: "${source.id}-$articleUrl",
                                 title = title!!.trim(),
-                                summary = description?.stripHtml()?.take(280),
+                                summary = html?.stripHtml()?.take(280),
+                                contentHtml = html,
                                 url = articleUrl,
                                 publishedAt = parseDate(pubDate),
                                 source = source,
+                                imageUrl = enclosureUrl
+                                    ?: mediaThumb
+                                    ?: html?.extractFirstImageUrl(),
                             )
                         }
                         inItem = false
@@ -147,7 +199,12 @@ class NewsRepositoryImpl @Inject constructor(
     private fun httpGet(url: String): String {
         val request = Request.Builder()
             .url(url)
-            .header("User-Agent", "DotaCompanion/1.0")
+            .header(
+                "User-Agent",
+                "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 " +
+                    "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36 DotaCompanion/1.0",
+            )
+            .header("Accept", "application/rss+xml, application/atom+xml, application/xml, text/xml, */*")
             .get()
             .build()
         client.newCall(request).execute().use { response ->
@@ -184,6 +241,21 @@ private fun String.stripHtml(): String =
         .replace("&gt;", ">")
         .replace(Regex("\\s+"), " ")
         .trim()
+
+private fun String.extractFirstImageUrl(): String? {
+    val match = Regex(
+        """<img[^>]+src=["']([^"']+)["']""",
+        RegexOption.IGNORE_CASE,
+    ).find(this)
+    val url = match?.groupValues?.getOrNull(1)?.trim().orEmpty()
+    return url.takeIf { it.startsWith("http") }
+}
+
+private fun String.isImageUrl(): Boolean =
+    lowercase(Locale.US).let {
+        it.endsWith(".jpg") || it.endsWith(".jpeg") || it.endsWith(".png") ||
+            it.endsWith(".webp") || it.endsWith(".gif") || it.contains("image")
+    }
 
 @Serializable
 data class SteamNewsResponse(val appnews: SteamAppNews? = null)

@@ -60,6 +60,9 @@ interface OpenDotaApi {
     @GET("live")
     suspend fun getLive(): List<LiveGameDto>
 
+    @GET("proMatches")
+    suspend fun getProMatches(): List<ProMatchDto>
+
     @GET("heroStats")
     suspend fun getHeroStats(): List<HeroStatsDto>
 
@@ -244,6 +247,23 @@ data class MatchPlayerDto(
 )
 
 @Serializable
+data class ProMatchDto(
+    @SerialName("match_id") val matchId: Long? = null,
+    val duration: Int? = null,
+    @SerialName("start_time") val startTime: Long? = null,
+    @SerialName("radiant_team_id") val radiantTeamId: Long? = null,
+    @SerialName("radiant_name") val radiantName: String? = null,
+    @SerialName("dire_team_id") val direTeamId: Long? = null,
+    @SerialName("dire_name") val direName: String? = null,
+    val leagueid: Int? = null,
+    @SerialName("league_name") val leagueName: String? = null,
+    @SerialName("series_id") val seriesId: Long? = null,
+    @SerialName("radiant_score") val radiantScore: Int? = null,
+    @SerialName("dire_score") val direScore: Int? = null,
+    @SerialName("radiant_win") val radiantWin: Boolean? = null,
+)
+
+@Serializable
 data class LiveGameDto(
     @SerialName("match_id") val matchId: Long? = null,
     @SerialName("radiant_score") val radiantScore: Int? = null,
@@ -254,6 +274,14 @@ data class LiveGameDto(
     @SerialName("team_name_dire") val teamNameDire: String? = null,
     @SerialName("team_id_radiant") val teamIdRadiant: Long? = null,
     @SerialName("team_id_dire") val teamIdDire: Long? = null,
+    @SerialName("team_logo_radiant")
+    @Serializable(with = FlexibleStringSerializer::class)
+    val teamLogoRadiant: String? = null,
+    @SerialName("team_logo_dire")
+    @Serializable(with = FlexibleStringSerializer::class)
+    val teamLogoDire: String? = null,
+    @SerialName("league_id") val leagueId: Int? = null,
+    @SerialName("series_id") val seriesId: Long? = null,
     val spectators: Int? = null,
     val players: List<LivePlayerDto> = emptyList(),
 )

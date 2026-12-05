@@ -159,7 +159,19 @@ fun MatchPlayerDto.toMatchPlayer(): MatchPlayer {
     )
 }
 
-fun LiveGameDto.toDomain(): LiveGame = LiveGame(
+fun teamLogoUrl(teamId: Long?, ugcId: String?): String? {
+    if (teamId != null && teamId > 0L) {
+        return "https://steamcdn-a.akamaihd.net/apps/dota2/images/team_logos/$teamId.png"
+    }
+    val ugc = ugcId?.takeIf { it.isNotBlank() && it != "0" } ?: return null
+    return "https://cdn.steamusercontent.com/ugc/$ugc/"
+}
+
+fun LiveGameDto.toDomain(
+    leagueName: String? = null,
+    seriesRadiantWins: Int? = null,
+    seriesDireWins: Int? = null,
+): LiveGame = LiveGame(
     matchId = matchId,
     radiantScore = radiantScore ?: 0,
     direScore = direScore ?: 0,
@@ -167,8 +179,15 @@ fun LiveGameDto.toDomain(): LiveGame = LiveGame(
     gameTime = gameTime,
     radiantTeamName = teamNameRadiant,
     direTeamName = teamNameDire,
-    radiantTeamId = teamIdRadiant,
-    direTeamId = teamIdDire,
+    radiantTeamId = teamIdRadiant?.takeIf { it > 0 },
+    direTeamId = teamIdDire?.takeIf { it > 0 },
+    radiantLogoUrl = teamLogoUrl(teamIdRadiant, teamLogoRadiant),
+    direLogoUrl = teamLogoUrl(teamIdDire, teamLogoDire),
+    leagueId = leagueId?.takeIf { it > 0 },
+    leagueName = leagueName,
+    seriesId = seriesId?.takeIf { it > 0 },
+    seriesRadiantWins = seriesRadiantWins,
+    seriesDireWins = seriesDireWins,
     spectators = spectators,
     players = players.map {
         LivePlayer(it.accountId, it.name, it.heroId, it.team)

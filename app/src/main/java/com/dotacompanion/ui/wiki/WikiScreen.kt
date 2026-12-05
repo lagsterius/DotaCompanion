@@ -14,8 +14,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
+import androidx.compose.material3.TabRowDefaults
+import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -137,7 +139,19 @@ fun WikiScreen(viewModel: WikiViewModel = hiltViewModel()) {
             color = DotaGold,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
         )
-        ScrollableTabRow(selectedTabIndex = tab, containerColor = Color.Transparent, edgePadding = 12.dp) {
+        TabRow(
+            selectedTabIndex = tab,
+            containerColor = Color.Transparent,
+            contentColor = DotaGold,
+            modifier = Modifier.fillMaxWidth(),
+            indicator = { tabPositions ->
+                TabRowDefaults.SecondaryIndicator(
+                    modifier = Modifier.tabIndicatorOffset(tabPositions[tab]),
+                    color = DotaGold,
+                )
+            },
+            divider = {},
+        ) {
             listOf(R.string.tab_heroes, R.string.tab_items, R.string.tab_patches).forEachIndexed { i, res ->
                 Tab(
                     selected = tab == i,

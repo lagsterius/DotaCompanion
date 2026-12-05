@@ -6,8 +6,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.LiveTv
-import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.Newspaper
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -52,7 +52,7 @@ sealed class Dest(
     data object Live : Dest("live", R.string.nav_live, Icons.Filled.LiveTv)
     data object News : Dest("news", R.string.nav_news, Icons.Filled.Newspaper)
     data object Wiki : Dest("wiki", R.string.nav_wiki, Icons.AutoMirrored.Filled.MenuBook)
-    data object More : Dest("more", R.string.nav_more, Icons.Filled.MoreHoriz)
+    data object Search : Dest("search", R.string.nav_search, Icons.Filled.Search)
     data object Settings : Dest("settings")
     data object TournamentDetail : Dest("tournament/{id}") {
         fun create(id: String) = "tournament/$id"
@@ -73,7 +73,7 @@ private val bottomItems = listOf(
     Dest.Live,
     Dest.News,
     Dest.Wiki,
-    Dest.More,
+    Dest.Search,
 )
 
 @Composable
@@ -153,7 +153,7 @@ fun DotaAppNav() {
                 composable(Dest.Wiki.route) {
                     WikiScreen()
                 }
-                composable(Dest.More.route) {
+                composable(Dest.Search.route) {
                     MoreScreen(
                         onOpenTeam = { navController.navigate(Dest.TeamDetail.create(it)) },
                         onOpenPlayer = { navController.navigate(Dest.PlayerDetail.create(it)) },

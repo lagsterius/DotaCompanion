@@ -17,8 +17,10 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
+import androidx.compose.material3.TabRowDefaults
+import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -81,10 +83,18 @@ fun TournamentsScreen(
                 modifier = Modifier.padding(horizontal = 16.dp),
             )
         }
-        ScrollableTabRow(
+        TabRow(
             selectedTabIndex = tab,
             containerColor = Color.Transparent,
-            edgePadding = 12.dp,
+            contentColor = DotaGold,
+            modifier = Modifier.fillMaxWidth(),
+            indicator = { tabPositions ->
+                TabRowDefaults.SecondaryIndicator(
+                    modifier = Modifier.tabIndicatorOffset(tabPositions[tab]),
+                    color = DotaGold,
+                )
+            },
+            divider = {},
         ) {
             statuses.forEachIndexed { index, pair ->
                 Tab(

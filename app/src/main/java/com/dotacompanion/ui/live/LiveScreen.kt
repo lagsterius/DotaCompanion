@@ -1,42 +1,55 @@
 package com.dotacompanion.ui.live
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
+import coil.compose.AsyncImage
 import com.dotacompanion.R
 import com.dotacompanion.domain.model.LiveGame
 import com.dotacompanion.domain.repository.MatchRepository
-import com.dotacompanion.ui.components.DotaPanel
 import com.dotacompanion.ui.components.EmptyBox
 import com.dotacompanion.ui.components.ErrorBox
 import com.dotacompanion.ui.components.LoadingBox
-import com.dotacompanion.ui.components.formatDuration
 import com.dotacompanion.ui.theme.DotaCream
-import com.dotacompanion.ui.theme.DotaDire
 import com.dotacompanion.ui.theme.DotaGold
 import com.dotacompanion.ui.theme.DotaMuted
-import com.dotacompanion.ui.theme.DotaRadiant
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.delay
@@ -46,6 +59,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+
+private val LiveCardBg = Color(0xFF2E2F36)
+private val LiveCardSide = Color(0xFF3A3B44)
+private val LiveOrange = Color(0xFFFF8A3D)
+private val DotaIconRed = Color(0xFFB91C1C)
 
 data class LiveUiState(
     val loading: Boolean = true,
@@ -101,10 +119,10 @@ fun LiveScreen(
             state.games.isEmpty() -> EmptyBox()
             else -> LazyColumn(
                 contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 items(state.games, key = { it.matchId ?: it.hashCode().toLong() }) { game ->
-                    LiveGameRow(
+                    LiveMatchCard(
                         game = game,
                         onClick = { onOpenMatch(game.matchId) },
                         onOpenTeam = onOpenTeam,
@@ -116,54 +134,127 @@ fun LiveScreen(
 }
 
 @Composable
-private fun LiveGameRow(
+private fun LiveMatchCard(
     game: LiveGame,
     onClick: () -> Unit,
     onOpenTeam: (Long) -> Unit,
 ) {
-    DotaPanel(onClick = onClick) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(
-                game.radiantTeamName ?: stringResource(R.string.radiant),
-                color = DotaRadiant,
-                style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.weight(1f),
-            )
-            Text(
-                "${game.radiantScore} : ${game.direScore}",
-                color = DotaGold,
-                style = MaterialTheme.typography.titleLarge,
-            )
-            Text(
-                game.direTeamName ?: stringResource(R.string.dire),
-                color = DotaDire,
-                style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.weight(1f),
-            )
-        }
-        Spacer(Modifier.height(6.dp))
-        Text(
-            "${stringResource(R.string.duration)}: ${formatDuration(game.gameTime)}  ·  spectators ${game.spectators ?: 0}",
-            color = DotaMuted,
-        )
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier.padding(top = 6.dp),
+    val shape = RoundedCornerShape(14.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(132.dp)
+            .clip(shape)
+            .background(LiveCardBg)
+            .clickable(onClick = onClick),
+    ) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(horizontal = 14.dp, vertical = 12.dp),
         ) {
-            game.radiantTeamId?.let { id ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(DotaIconRed),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("D2", color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                }
+                Spacer(Modifier.width(8.dp))
                 Text(
-                    game.radiantTeamName ?: stringResource(R.string.radiant),
-                    color = DotaRadiant,
-                    modifier = Modifier.clickable { onOpenTeam(id) },
+                    text = game.leagueName?.take(28) ?: stringResource(R.string.nav_live),
+                    color = DotaCream,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 14.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = "LIVE",
+                    color = LiveOrange,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.sp,
                 )
             }
-            game.direTeamId?.let { id ->
-                Text(
-                    game.direTeamName ?: stringResource(R.string.dire),
-                    color = DotaDire,
-                    modifier = Modifier.clickable { onOpenTeam(id) },
-                )
-            }
+
+            Spacer(Modifier.height(12.dp))
+
+            TeamScoreRow(
+                name = game.radiantTeamName ?: stringResource(R.string.radiant),
+                logoUrl = game.radiantLogoUrl,
+                score = game.seriesRadiantWins ?: game.radiantScore,
+                onClick = { game.radiantTeamId?.let(onOpenTeam) },
+            )
+            Spacer(Modifier.height(8.dp))
+            TeamScoreRow(
+                name = game.direTeamName ?: stringResource(R.string.dire),
+                logoUrl = game.direLogoUrl,
+                score = game.seriesDireWins ?: game.direScore,
+                onClick = { game.direTeamId?.let(onOpenTeam) },
+            )
         }
+
+        Box(
+            modifier = Modifier
+                .width(44.dp)
+                .fillMaxHeight()
+                .background(LiveCardSide),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = null,
+                tint = DotaMuted,
+                modifier = Modifier.size(28.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun TeamScoreRow(
+    name: String,
+    logoUrl: String?,
+    score: Int,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        AsyncImage(
+            model = logoUrl,
+            contentDescription = name,
+            modifier = Modifier
+                .size(28.dp)
+                .clip(RoundedCornerShape(4.dp))
+                .background(Color(0xFF1A1B20)),
+            contentScale = ContentScale.Fit,
+        )
+        Spacer(Modifier.width(10.dp))
+        Text(
+            text = name,
+            color = Color.White,
+            fontWeight = FontWeight.Bold,
+            fontSize = 16.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            text = score.toString(),
+            color = Color.White,
+            fontWeight = FontWeight.Bold,
+            fontSize = 18.sp,
+        )
     }
 }

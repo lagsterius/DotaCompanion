@@ -6,6 +6,7 @@
     <string name="nav_news">Новости</string>
     <string name="nav_wiki">Вики</string>
     <string name="nav_more">Ещё</string>
+    <string name="nav_search">Поиск</string>
     <string name="tab_past">Прошедшие</string>
     <string name="tab_running">Текущие</string>
     <string name="tab_upcoming">Будущие</string>

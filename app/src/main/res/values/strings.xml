@@ -6,6 +6,7 @@
     <string name="nav_news">News</string>
     <string name="nav_wiki">Wiki</string>
     <string name="nav_more">More</string>
+    <string name="nav_search">Search</string>
     <string name="tab_past">Past</string>
     <string name="tab_running">Live</string>
     <string name="tab_upcoming">Upcoming</string>
