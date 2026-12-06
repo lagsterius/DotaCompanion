@@ -1,5 +1,6 @@
 package com.dotacompanion.data.liquipedia
 
+import android.net.Uri
 import com.dotacompanion.domain.model.BracketLane
 import com.dotacompanion.domain.model.BracketMatch
 import com.dotacompanion.domain.model.BracketRound
@@ -72,9 +73,18 @@ class LiquipediaWikiEnricher @Inject constructor(
         tournament: Tournament,
         knownPageTitle: String? = null,
     ): TournamentDetails {
-        val pageTitle = knownPageTitle ?: findPageTitle(tournament) ?: error("no wiki page")
+        val pageTitle = knownPageTitle
+            ?: findPageTitle(tournament)
+            ?: tournament.liquipediaUrl
+                ?.substringAfter("/dota2/")
+                ?.substringBefore('?')
+                ?.let { Uri.decode(it) }
+            ?: error("no wiki page")
         val wikitext = parseWikitextWithFallback(pageTitle)
-        if (wikitext.isBlank()) error("empty wiki page: $pageTitle")
+        if (wikitext.isBlank()) {
+            // Still open the screen with metadata we already know.
+            return TournamentDetails(tournament = tournament.copy(source = DataSource.LIQUIPEDIA))
+        }
         val info = parseInfobox(wikitext, "Infobox league")
             .ifEmpty { parseInfobox(wikitext, "Infobox Tournament") }
 
@@ -98,12 +108,14 @@ class LiquipediaWikiEnricher @Inject constructor(
             source = DataSource.LIQUIPEDIA,
         )
 
-        val teams = parseParticipants(wikitext)
-        val scheduled = parseMatches(wikitext)
-        val bracket = parseBracketRounds(wikitext).ifEmpty {
-            com.dotacompanion.data.opendota.BracketBuilder.fromMatchSummaries(scheduled)
-        }
-        val standings = buildStandingsFromMatches(scheduled)
+        val teams = runCatching { parseParticipants(wikitext) }.getOrDefault(emptyList())
+        val scheduled = runCatching { parseMatches(wikitext) }.getOrDefault(emptyList())
+        val bracket = runCatching {
+            parseBracketRounds(wikitext).ifEmpty {
+                com.dotacompanion.data.opendota.BracketBuilder.fromMatchSummaries(scheduled)
+            }
+        }.getOrDefault(emptyList())
+        val standings = runCatching { buildStandingsFromMatches(scheduled) }.getOrDefault(emptyList())
 
         return TournamentDetails(
             tournament = enrichedTournament,
@@ -290,10 +302,14 @@ class LiquipediaWikiEnricher @Inject constructor(
             .addQueryParameter("page", pageTitle)
             .addQueryParameter("prop", "wikitext")
             .addQueryParameter("format", "json")
+            .addQueryParameter("redirects", "1")
             .build()
         val body = get(url.toString())
-        val parsed = json.decodeFromString(MwParseResponse.serializer(), body)
-        return parsed.parse?.wikitext?.text.orEmpty()
+        if (body.isBlank()) return ""
+        val parsed = runCatching {
+            json.decodeFromString(MwParseResponse.serializer(), body)
+        }.getOrNull()
+        return parsed?.parse?.wikitext?.text.orEmpty()
     }
 
     private fun get(url: String): String {
@@ -304,6 +320,7 @@ class LiquipediaWikiEnricher @Inject constructor(
                 "DotaCompanion/1.0 (personal; non-commercial; https://github.com/lagsterius/DotaCompanion)",
             )
             .header("Accept", "application/json")
+            .header("Api-User-Agent", "DotaCompanion/1.0 (https://github.com/lagsterius/DotaCompanion)")
             .get()
             .build()
         client.newCall(request).execute().use { response ->

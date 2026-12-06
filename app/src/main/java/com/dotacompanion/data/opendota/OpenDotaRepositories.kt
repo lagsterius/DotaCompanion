@@ -321,9 +321,10 @@ class CompositeTournamentRepository @Inject constructor(
     override suspend fun getTournamentDetails(id: String): Result<TournamentDetails> {
         val pageId = id
             .replace("%2F", "/", ignoreCase = true)
+            .replace("::", "/")
             .replace('+', ' ')
             .trim()
-        val cacheKey = "tournament_detail:v3:$pageId"
+        val cacheKey = "tournament_detail:v4:$pageId"
         val detailSer = TournamentDetails.serializer()
         runCatching {
             cache.getFresh(cacheKey, CacheTtl.TOURNAMENT_DETAIL_MS, detailSer)
@@ -339,9 +340,20 @@ class CompositeTournamentRepository @Inject constructor(
         }
         if (!pageId.all { it.isDigit() }) {
             return runCatching {
-                wikiEnricher.detailsForPage(pageId).also { cache.put(cacheKey, it, detailSer) }
-            }.recoverCatching { e ->
-                cache.getStale(cacheKey, detailSer) ?: throw e
+                wikiEnricher.detailsForPage(pageId)
+            }.recoverCatching {
+                cache.getStale(cacheKey, detailSer)
+                    ?: TournamentDetails(
+                        tournament = Tournament(
+                            id = pageId,
+                            name = pageId.replace('/', ' ').replace('_', ' '),
+                            status = TournamentStatus.UNKNOWN,
+                            liquipediaUrl = "https://liquipedia.net/dota2/${pageId.replace(' ', '_')}",
+                            source = DataSource.LIQUIPEDIA,
+                        ),
+                    )
+            }.onSuccess { details ->
+                runCatching { cache.put(cacheKey, details, detailSer) }
             }
         }
         val od = openDota.getLeagueDetails(pageId)

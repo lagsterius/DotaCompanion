@@ -54,10 +54,13 @@ class TournamentsViewModel @Inject constructor(
                 it.copy(
                     loadingByStatus = it.loadingByStatus + (status to true),
                     errorByStatus = it.errorByStatus + (status to null),
-                    usingLiquipedia = repository.isUsingLiquipedia(),
                 )
             }
-            val locale = resolveLocale()
+            val locale = when (preferencesRepository.languageTag.first()) {
+                "ru" -> Locale.forLanguageTag("ru")
+                "en" -> Locale.ENGLISH
+                else -> context.resources.configuration.locales[0] ?: Locale.getDefault()
+            }
             repository.getTournaments(status)
                 .onSuccess { list ->
                     val localized = list.map { t ->
@@ -68,6 +71,7 @@ class TournamentsViewModel @Inject constructor(
                             loadingByStatus = it.loadingByStatus + (status to false),
                             itemsByStatus = it.itemsByStatus + (status to localized),
                             errorByStatus = it.errorByStatus + (status to null),
+                            usingLiquipedia = repository.isUsingLiquipedia(),
                         )
                     }
                 }
@@ -79,15 +83,6 @@ class TournamentsViewModel @Inject constructor(
                         )
                     }
                 }
-        }
-    }
-
-    private suspend fun resolveLocale(): Locale {
-        val tag = preferencesRepository.languageTag.first()
-        return when (tag) {
-            "ru" -> Locale.forLanguageTag("ru")
-            "en" -> Locale.ENGLISH
-            else -> context.resources.configuration.locales[0] ?: Locale.getDefault()
         }
     }
 }
@@ -126,58 +121,67 @@ class TournamentDetailViewModel @Inject constructor(
                 "en" -> Locale.ENGLISH
                 else -> context.resources.configuration.locales[0] ?: Locale.getDefault()
             }
-            runCatching { repository.getTournamentDetails(id) }
-                .getOrElse { Result.failure(it) }
-                .onSuccess { d ->
-                    val teams = d.teams.map { team ->
-                        if (team.logoUrl.isNullOrBlank() && team.id != 0L) {
-                            team.copy(logoUrl = teamLogoUrl(team.id, null))
-                        } else team
+            try {
+                val result = repository.getTournamentDetails(id)
+                val d = result.getOrElse { throw it }
+                val teams = d.teams.map { team ->
+                    if (team.logoUrl.isNullOrBlank() && team.id != 0L) {
+                        team.copy(logoUrl = teamLogoUrl(team.id, null))
+                    } else {
+                        team
                     }
-                    val logosById = teams.associate { it.id to it.logoUrl }
-                    val logosByName = teams.associate {
-                        it.name.trim().lowercase(Locale.US) to it.logoUrl
-                    }
-                    fun resolveLogo(teamId: Long?, name: String?, existing: String?): String? =
-                        existing?.takeIf { it.isNotBlank() }
-                            ?: teamId?.takeIf { it > 0 }?.let { logosById[it] ?: teamLogoUrl(it, null) }
-                            ?: name?.trim()?.lowercase(Locale.US)?.let { logosByName[it] }
-                    val matches = d.matches.map { m ->
-                        m.copy(
-                            radiantLogoUrl = resolveLogo(m.radiantTeamId, m.radiantName, m.radiantLogoUrl),
-                            direLogoUrl = resolveLogo(m.direTeamId, m.direName, m.direLogoUrl),
-                        )
-                    }
-                    val standings = d.standings.map { row ->
-                        row.copy(
-                            logoUrl = row.logoUrl
-                                ?: row.teamName.trim().lowercase(Locale.US).let { logosByName[it] },
-                        )
-                    }
-                    val bracket = d.bracket.map { round ->
-                        round.copy(
-                            matches = round.matches.map { bm ->
-                                bm.copy(
-                                    team1LogoUrl = bm.team1LogoUrl
-                                        ?: bm.team1Name?.trim()?.lowercase(Locale.US)?.let { logosByName[it] },
-                                    team2LogoUrl = bm.team2LogoUrl
-                                        ?: bm.team2Name?.trim()?.lowercase(Locale.US)?.let { logosByName[it] },
-                                )
-                            },
-                        )
-                    }
-                    val localized = d.copy(
-                        tournament = d.tournament.copy(
-                            name = translator.localize(d.tournament.name, locale),
-                        ),
-                        teams = teams,
-                        matches = matches,
-                        standings = standings,
-                        bracket = bracket,
-                    )
-                    _state.update { it.copy(loading = false, details = localized) }
                 }
-                .onFailure { e -> _state.update { it.copy(loading = false, error = e) } }
+                val logosById = teams.associate { it.id to it.logoUrl }
+                val logosByName = teams.associate {
+                    it.name.trim().lowercase(Locale.US) to it.logoUrl
+                }
+                fun resolveLogo(teamId: Long?, name: String?, existing: String?): String? =
+                    existing?.takeIf { it.isNotBlank() }
+                        ?: teamId?.takeIf { it > 0 }?.let { logosById[it] ?: teamLogoUrl(it, null) }
+                        ?: name?.trim()?.lowercase(Locale.US)?.let { logosByName[it] }
+                val matches = d.matches.map { m ->
+                    m.copy(
+                        radiantLogoUrl = resolveLogo(m.radiantTeamId, m.radiantName, m.radiantLogoUrl),
+                        direLogoUrl = resolveLogo(m.direTeamId, m.direName, m.direLogoUrl),
+                    )
+                }
+                val standings = d.standings.map { row ->
+                    row.copy(
+                        logoUrl = row.logoUrl
+                            ?: row.teamName.trim().lowercase(Locale.US).let { logosByName[it] },
+                    )
+                }
+                val bracket = d.bracket.map { round ->
+                    round.copy(
+                        matches = round.matches.map { bm ->
+                            bm.copy(
+                                team1LogoUrl = bm.team1LogoUrl
+                                    ?: bm.team1Name?.trim()?.lowercase(Locale.US)?.let { logosByName[it] },
+                                team2LogoUrl = bm.team2LogoUrl
+                                    ?: bm.team2Name?.trim()?.lowercase(Locale.US)?.let { logosByName[it] },
+                            )
+                        },
+                    )
+                }
+                val localizedName = runCatching {
+                    translator.localize(d.tournament.name, locale)
+                }.getOrDefault(d.tournament.name)
+                _state.update {
+                    it.copy(
+                        loading = false,
+                        details = d.copy(
+                            tournament = d.tournament.copy(name = localizedName),
+                            teams = teams,
+                            matches = matches,
+                            standings = standings,
+                            bracket = bracket,
+                        ),
+                        error = null,
+                    )
+                }
+            } catch (e: Exception) {
+                _state.update { it.copy(loading = false, error = e) }
+            }
         }
     }
 
