@@ -4,6 +4,7 @@ import com.dotacompanion.domain.model.DataSource
 import com.dotacompanion.domain.model.GameItem
 import com.dotacompanion.domain.model.Hero
 import com.dotacompanion.domain.model.HeroStat
+import com.dotacompanion.domain.model.ItemShopGroup
 import com.dotacompanion.domain.model.LiveGame
 import com.dotacompanion.domain.model.LivePlayer
 import com.dotacompanion.domain.model.MatchDetails
@@ -321,6 +322,16 @@ fun HeroStatsDto.toHero(): Hero {
     )
 }
 
+private val RoshanItemKeys = setOf(
+    "aegis",
+    "cheese",
+    "refresher_shard",
+    "aghanims_blessing",
+    "aghanims_blessing_roshan",
+    "ultimate_scepter_roshan",
+    "ultimate_scepter_2",
+)
+
 fun JsonObject.toGameItems(): List<GameItem> = entries.mapNotNull { (key, value) ->
     runCatching {
         val obj = value as? JsonObject ?: return@mapNotNull null
@@ -366,10 +377,17 @@ fun JsonObject.toGameItems(): List<GameItem> = entries.mapNotNull { (key, value)
         val cooldown = obj["cd"]?.jsonPrimitive?.doubleOrNull
             ?: obj["cd"]?.jsonPrimitive?.intOrNull?.toDouble()
         val manaCost = obj["mc"]?.jsonPrimitive?.intOrNull
+        val qual = obj["qual"]?.jsonPrimitive?.contentOrNull
+        val recipeFlag = obj["recipe"]?.jsonPrimitive?.intOrNull == 1 ||
+            obj["recipe"]?.jsonPrimitive?.booleanOrNull == true
         val created = obj["created"]?.jsonPrimitive?.booleanOrNull
         if (created == false && cost == null && name == key) return@mapNotNull null
-        // Skip recipe/hidden stubs without a display name.
+        // Skip recipes and empty stubs.
+        if (recipeFlag || key.startsWith("recipe_") || name.startsWith("Recipe:", ignoreCase = true)) {
+            return@mapNotNull null
+        }
         if (name.isBlank() || name == key && cost == null) return@mapNotNull null
+        val group = classifyItemGroup(key = key, qual = qual, cost = cost)
         GameItem(
             id = id,
             key = key,
@@ -384,7 +402,29 @@ fun JsonObject.toGameItems(): List<GameItem> = entries.mapNotNull { (key, value)
             lore = lore,
             cooldown = cooldown,
             manaCost = manaCost,
+            qual = qual,
+            shopGroup = group,
         )
     }.getOrNull()
 }.sortedBy { it.name }
+
+private fun classifyItemGroup(key: String, qual: String?, cost: Int?): ItemShopGroup {
+    val q = qual?.lowercase().orEmpty()
+    val k = key.lowercase()
+    return when {
+        k in RoshanItemKeys || k.contains("roshan") -> ItemShopGroup.ROSHAN
+        q == "consumable" || k in setOf(
+            "tango", "clarity", "faerie_fire", "enchanted_mango", "flask", "dust",
+            "ward_observer", "ward_sentry", "smoke_of_deceit", "tome_of_knowledge", "blood_grenade",
+        ) -> ItemShopGroup.CONSUMABLES
+        q == "secret_shop" -> ItemShopGroup.SECRET_SHOP
+        q == "component" -> ItemShopGroup.BASIC
+        k.startsWith("neutral_") || q.contains("neutral") -> ItemShopGroup.NEUTRAL
+        // Neutrals typically have no shop cost in constants.
+        (cost == null || cost == 0) && q.isBlank() -> ItemShopGroup.NEUTRAL
+        q in setOf("common", "rare", "epic", "artifact", "legendary") || (cost ?: 0) > 0 ->
+            ItemShopGroup.UPGRADES
+        else -> ItemShopGroup.OTHER
+    }
+}
 

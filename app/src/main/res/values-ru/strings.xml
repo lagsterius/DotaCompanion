@@ -130,6 +130,13 @@
     <string name="abilities">Способности</string>
     <string name="general">Общее</string>
     <string name="item_recipe">Рецепт</string>
+    <string name="item_group_basic">Базовые / компоненты</string>
+    <string name="item_group_upgrades">Улучшения</string>
+    <string name="item_group_secret">Тайный магазин</string>
+    <string name="item_group_consumables">Расходуемые</string>
+    <string name="item_group_neutral">Нейтральные предметы</string>
+    <string name="item_group_roshan">Рошан</string>
+    <string name="item_group_other">Прочее</string>
     <string name="item_lore">Лор</string>
     <string name="item_cooldown">Перезарядка: %1$s</string>
     <string name="item_mana">Мана: %1$d</string>

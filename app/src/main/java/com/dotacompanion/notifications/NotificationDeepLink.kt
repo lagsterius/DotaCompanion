@@ -6,6 +6,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import com.dotacompanion.MainActivity
+import com.dotacompanion.ui.navigation.TournamentNavId
 
 /**
  * Deep-link payload carried by notification taps into [MainActivity].
@@ -53,7 +54,7 @@ sealed class NotificationDeepLink {
                 is Tournament -> Triple(
                     TYPE_TOURNAMENT,
                     deepLink.tournamentId,
-                    "tournament/${Uri.encode(deepLink.tournamentId)}",
+                    "tournament/${TournamentNavId.encode(deepLink.tournamentId)}",
                 )
                 is Team -> Triple(TYPE_TEAM, deepLink.teamId.toString(), "team/${deepLink.teamId}")
                 LiveTab -> Triple(TYPE_LIVE, "tab", "live")

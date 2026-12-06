@@ -303,6 +303,16 @@ data class HeroAbility(
     val img: String?,
 )
 
+enum class ItemShopGroup {
+    BASIC,
+    UPGRADES,
+    SECRET_SHOP,
+    CONSUMABLES,
+    NEUTRAL,
+    ROSHAN,
+    OTHER,
+}
+
 data class GameItem(
     val id: Int,
     val key: String,
@@ -317,6 +327,9 @@ data class GameItem(
     val lore: String? = null,
     val cooldown: Double? = null,
     val manaCost: Int? = null,
+    /** OpenDota "qual" (component, common, secret_shop, consumable, …). */
+    val qual: String? = null,
+    val shopGroup: ItemShopGroup = ItemShopGroup.OTHER,
 )
 
 data class ItemAbility(

@@ -130,6 +130,13 @@
     <string name="abilities">Abilities</string>
     <string name="general">General</string>
     <string name="item_recipe">Recipe</string>
+    <string name="item_group_basic">Basic / Components</string>
+    <string name="item_group_upgrades">Upgrades</string>
+    <string name="item_group_secret">Secret Shop</string>
+    <string name="item_group_consumables">Consumables</string>
+    <string name="item_group_neutral">Neutral Items</string>
+    <string name="item_group_roshan">Roshan</string>
+    <string name="item_group_other">Other</string>
     <string name="item_lore">Lore</string>
     <string name="item_cooldown">Cooldown: %1$s</string>
     <string name="item_mana">Mana: %1$d</string>

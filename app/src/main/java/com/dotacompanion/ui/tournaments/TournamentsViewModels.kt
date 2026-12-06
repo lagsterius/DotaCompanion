@@ -12,6 +12,7 @@ import com.dotacompanion.domain.model.TournamentDetails
 import com.dotacompanion.domain.model.TournamentStatus
 import com.dotacompanion.domain.repository.PreferencesRepository
 import com.dotacompanion.domain.repository.TournamentRepository
+import com.dotacompanion.ui.navigation.TournamentNavId
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.util.Locale
@@ -105,7 +106,7 @@ class TournamentDetailViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
-    private val id: String = checkNotNull(savedStateHandle["id"])
+    private val id: String = TournamentNavId.decode(checkNotNull(savedStateHandle["id"]))
     private val _state = MutableStateFlow(TournamentDetailUiState())
     val state: StateFlow<TournamentDetailUiState> = _state.asStateFlow()
 
@@ -125,7 +126,8 @@ class TournamentDetailViewModel @Inject constructor(
                 "en" -> Locale.ENGLISH
                 else -> context.resources.configuration.locales[0] ?: Locale.getDefault()
             }
-            repository.getTournamentDetails(id)
+            runCatching { repository.getTournamentDetails(id) }
+                .getOrElse { Result.failure(it) }
                 .onSuccess { d ->
                     val teams = d.teams.map { team ->
                         if (team.logoUrl.isNullOrBlank() && team.id != 0L) {

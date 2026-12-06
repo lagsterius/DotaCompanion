@@ -60,8 +60,7 @@ sealed class Dest(
     data object Settings : Dest("settings", R.string.settings, Icons.Filled.Settings)
     data object Favorites : Dest("favorites", R.string.nav_favorites, Icons.Filled.Star)
     data object TournamentDetail : Dest("tournament/{id}") {
-        /** Encode so Liquipedia page ids with '/' (e.g. ESL_One/Bangkok) stay one nav arg. */
-        fun create(id: String) = "tournament/${android.net.Uri.encode(id)}"
+        fun create(id: String) = "tournament/${TournamentNavId.encode(id)}"
     }
     data object TeamDetail : Dest("team/{id}") {
         fun create(id: Long) = "team/$id"

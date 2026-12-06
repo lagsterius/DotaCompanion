@@ -319,26 +319,32 @@ class CompositeTournamentRepository @Inject constructor(
     }
 
     override suspend fun getTournamentDetails(id: String): Result<TournamentDetails> {
-        val cacheKey = "tournament_detail:$id"
+        val pageId = id
+            .replace("%2F", "/", ignoreCase = true)
+            .replace('+', ' ')
+            .trim()
+        val cacheKey = "tournament_detail:v3:$pageId"
         val detailSer = TournamentDetails.serializer()
-        cache.getFresh(cacheKey, CacheTtl.TOURNAMENT_DETAIL_MS, detailSer)?.let {
+        runCatching {
+            cache.getFresh(cacheKey, CacheTtl.TOURNAMENT_DETAIL_MS, detailSer)
+        }.getOrNull()?.let {
             return Result.success(it)
         }
-        if (liquipedia.isAvailable() && !id.all { it.isDigit() }) {
-            val lp = liquipedia.getTournamentDetails(id)
+        if (liquipedia.isAvailable() && !pageId.all { it.isDigit() }) {
+            val lp = liquipedia.getTournamentDetails(pageId)
             if (lp.isSuccess) {
                 lp.getOrNull()?.let { cache.put(cacheKey, it, detailSer) }
                 return lp
             }
         }
-        if (!id.all { it.isDigit() }) {
+        if (!pageId.all { it.isDigit() }) {
             return runCatching {
-                wikiEnricher.detailsForPage(id).also { cache.put(cacheKey, it, detailSer) }
+                wikiEnricher.detailsForPage(pageId).also { cache.put(cacheKey, it, detailSer) }
             }.recoverCatching { e ->
                 cache.getStale(cacheKey, detailSer) ?: throw e
             }
         }
-        val od = openDota.getLeagueDetails(id)
+        val od = openDota.getLeagueDetails(pageId)
         return od.mapCatching { details ->
             wikiEnricher.enrich(details).also { cache.put(cacheKey, it, detailSer) }
         }.recoverCatching { e ->

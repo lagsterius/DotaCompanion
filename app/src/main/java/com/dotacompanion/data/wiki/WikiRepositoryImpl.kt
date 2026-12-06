@@ -115,10 +115,12 @@ class WikiRepositoryImpl @Inject constructor(
         val heroesById = getHeroes().getOrDefault(emptyList()).associateBy { it.id }
         val names = ensureValveNames(lang)
 
-        val generalSections = raw.generalNotes.map { section ->
+        val generalSections = raw.generalNotes.mapNotNull { section ->
+            val notes = section.generic.mapNotNull { it.toLine() }
+            if (notes.isEmpty() && section.title.isNullOrBlank()) return@mapNotNull null
             PatchSection(
-                title = section.title?.takeIf { it.isNotBlank() } ?: "General",
-                notes = section.generic.mapNotNull { it.toLine() },
+                title = sanitizePatchHtml(section.title).ifBlank { "General" },
+                notes = notes,
             )
         }
 
@@ -237,13 +239,31 @@ class WikiRepositoryImpl @Inject constructor(
         "$cdn/apps/dota2/images/dota_react/abilities/$internalName.png"
 
     private fun ValveNoteDto.toLine(): PatchNoteLine? {
-        val text = note?.takeIf { it.isNotBlank() } ?: return null
+        val text = sanitizePatchHtml(note).takeIf { it.isNotBlank() } ?: return null
         return PatchNoteLine(
             text = text,
             indent = indentLevel ?: 1,
-            info = info,
+            info = sanitizePatchHtml(info).takeIf { it.isNotBlank() },
             aghanims = aghanims,
         )
+    }
+
+    /** Valve notes may include HTML spans/br; strip for consistent Compose rendering. */
+    private fun sanitizePatchHtml(raw: String?): String {
+        if (raw.isNullOrBlank()) return ""
+        return raw
+            .replace(Regex("""<\s*br\s*/?\s*>""", RegexOption.IGNORE_CASE), "\n")
+            .replace(Regex("""</?\s*p\s*>""", RegexOption.IGNORE_CASE), "\n")
+            .replace(Regex("""<[^>]+>"""), "")
+            .replace("&nbsp;", " ")
+            .replace("&amp;", "&")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&#39;", "'")
+            .replace(Regex("""[ \t]+\n"""), "\n")
+            .replace(Regex("""\n{3,}"""), "\n\n")
+            .trim()
     }
 
     private suspend fun valveLanguage(): String {

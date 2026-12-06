@@ -47,25 +47,34 @@ class LiquipediaWikiEnricher @Inject constructor(
 
     /** Load tournament details directly from a Liquipedia page title (no OpenDota). */
     suspend fun detailsForPage(pageTitle: String): TournamentDetails = withContext(Dispatchers.IO) {
-        cache[pageTitle]?.let { return@withContext it }
+        val title = normalizePageTitle(pageTitle)
+        cache[title]?.let { return@withContext it }
         val stub = Tournament(
-            id = pageTitle,
-            name = pageTitle.replace('/', ' '),
+            id = title,
+            name = title.replace('/', ' ').replace('_', ' '),
             status = TournamentStatus.UNKNOWN,
-            liquipediaUrl = "https://liquipedia.net/dota2/${pageTitle.replace(' ', '_')}",
+            liquipediaUrl = "https://liquipedia.net/dota2/${title.replace(' ', '_')}",
             source = DataSource.LIQUIPEDIA,
         )
-        val wiki = fetchWikiOverlay(stub, knownPageTitle = pageTitle)
-        cache[pageTitle] = wiki
+        val wiki = fetchWikiOverlay(stub, knownPageTitle = title)
+        cache[title] = wiki
         wiki
     }
+
+    private fun normalizePageTitle(raw: String): String =
+        raw.trim()
+            .replace("%2F", "/", ignoreCase = true)
+            .replace('+', ' ')
+            .replace(Regex("""\s+"""), " ")
+            .ifBlank { raw.trim() }
 
     private fun fetchWikiOverlay(
         tournament: Tournament,
         knownPageTitle: String? = null,
     ): TournamentDetails {
         val pageTitle = knownPageTitle ?: findPageTitle(tournament) ?: error("no wiki page")
-        val wikitext = parseWikitext(pageTitle)
+        val wikitext = parseWikitextWithFallback(pageTitle)
+        if (wikitext.isBlank()) error("empty wiki page: $pageTitle")
         val info = parseInfobox(wikitext, "Infobox league")
             .ifEmpty { parseInfobox(wikitext, "Infobox Tournament") }
 
@@ -260,6 +269,19 @@ class LiquipediaWikiEnricher @Inject constructor(
         val body = get(url.toString())
         val parsed = json.decodeFromString(MwSearchResponse.serializer(), body)
         return parsed.query?.search.orEmpty().mapNotNull { it.title }
+    }
+
+    private fun parseWikitextWithFallback(pageTitle: String): String {
+        val candidates = linkedSetOf(
+            pageTitle,
+            pageTitle.replace(' ', '_'),
+            pageTitle.replace('_', ' '),
+        )
+        for (candidate in candidates) {
+            val text = parseWikitext(candidate)
+            if (text.isNotBlank()) return text
+        }
+        return ""
     }
 
     private fun parseWikitext(pageTitle: String): String {

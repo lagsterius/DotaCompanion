@@ -39,6 +39,7 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRowDefaults
 import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.material3.Text
+import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -67,6 +68,7 @@ import androidx.lifecycle.viewModelScope
 import com.dotacompanion.R
 import com.dotacompanion.domain.model.GameItem
 import com.dotacompanion.domain.model.Hero
+import com.dotacompanion.domain.model.ItemShopGroup
 import com.dotacompanion.domain.model.LeaderboardEntry
 import com.dotacompanion.domain.model.LeaderboardRegion
 import com.dotacompanion.domain.model.PatchAbilityChange
@@ -408,6 +410,10 @@ fun WikiScreen(
 
     LaunchedEffect(tab) {
         viewModel.ensureSection(section)
+    }
+
+    BackHandler(enabled = state.selectedPatch != null) {
+        viewModel.clearPatch()
     }
 
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
@@ -796,11 +802,18 @@ private fun ItemsPage(
     onRetry: () -> Unit,
 ) {
     val filtered = remember(state.items, query) {
-        state.items.filterByQuery(query) {
-            listOfNotNull(it.name, it.hint.firstOrNull(), it.lore) + it.attributes
+        state.items
+            .filter { !it.key.startsWith("recipe_") && !it.name.startsWith("Recipe:", ignoreCase = true) }
+            .filterByQuery(query) {
+                listOfNotNull(it.name, it.hint.firstOrNull(), it.lore) + it.attributes
+            }
+    }
+    val grouped = remember(filtered) {
+        ItemShopGroup.entries.mapNotNull { group ->
+            val rows = filtered.filter { it.shopGroup == group }
+            if (rows.isEmpty()) null else group to rows
         }
     }
-    val byKey = remember(state.items) { state.items.associateBy { it.key } }
     when {
         state.loadingItems && state.items.isEmpty() -> LoadingBox()
         state.errorItems != null && state.items.isEmpty() ->
@@ -811,27 +824,37 @@ private fun ItemsPage(
             verticalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.fillMaxSize(),
         ) {
-            items(
-                filtered,
-                key = { it.id },
-                contentType = { "item" },
-            ) { item ->
-                ExpandableItemRow(item = item, itemsByKey = byKey)
+            grouped.forEach { (group, rows) ->
+                item(key = "hdr-$group") {
+                    SectionTitle(stringResource(itemGroupTitle(group)))
+                }
+                items(
+                    rows,
+                    key = { it.id },
+                    contentType = { "item" },
+                ) { item ->
+                    ExpandableItemRow(item = item)
+                }
             }
         }
     }
 }
 
+private fun itemGroupTitle(group: ItemShopGroup): Int = when (group) {
+    ItemShopGroup.BASIC -> R.string.item_group_basic
+    ItemShopGroup.UPGRADES -> R.string.item_group_upgrades
+    ItemShopGroup.SECRET_SHOP -> R.string.item_group_secret
+    ItemShopGroup.CONSUMABLES -> R.string.item_group_consumables
+    ItemShopGroup.NEUTRAL -> R.string.item_group_neutral
+    ItemShopGroup.ROSHAN -> R.string.item_group_roshan
+    ItemShopGroup.OTHER -> R.string.item_group_other
+}
+
 @Composable
-private fun ExpandableItemRow(
-    item: GameItem,
-    itemsByKey: Map<String, GameItem>,
-) {
+private fun ExpandableItemRow(item: GameItem) {
     var expanded by rememberSaveable(item.id) { mutableStateOf(false) }
-    val components = item.components.orEmpty().mapNotNull { key -> itemsByKey[key] }
     val hasDetails = item.attributes.isNotEmpty() ||
         item.abilities.isNotEmpty() ||
-        components.isNotEmpty() ||
         !item.notes.isNullOrBlank() ||
         !item.lore.isNullOrBlank() ||
         item.hint.isNotEmpty() ||
@@ -852,7 +875,14 @@ private fun ExpandableItemRow(
                     Text(it, color = DotaMuted, style = MaterialTheme.typography.bodyMedium, maxLines = 2)
                 }
             }
-            Text("${item.cost ?: "—"}", color = DotaGold)
+            Text(
+                if (item.shopGroup == ItemShopGroup.NEUTRAL || item.shopGroup == ItemShopGroup.ROSHAN) {
+                    "—"
+                } else {
+                    "${item.cost ?: "—"}"
+                },
+                color = DotaGold,
+            )
             if (hasDetails) {
                 Icon(
                     imageVector = if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
@@ -907,41 +937,6 @@ private fun ExpandableItemRow(
                     item.cooldown?.let {
                         val cd = if (it % 1.0 == 0.0) it.toInt().toString() else it.toString()
                         Text(stringResource(R.string.item_cooldown, cd), color = DotaMuted)
-                    }
-                }
-                if (components.isNotEmpty()) {
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        stringResource(R.string.item_recipe),
-                        color = DotaGold,
-                        style = MaterialTheme.typography.labelLarge,
-                    )
-                    Row(
-                        Modifier
-                            .horizontalScroll(rememberScrollState())
-                            .padding(top = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        components.forEachIndexed { index, component ->
-                            if (index > 0) {
-                                Text("+", color = DotaMuted)
-                            }
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                ThumbAsyncImage(
-                                    model = component.img,
-                                    contentDescription = component.name,
-                                    size = 36.dp,
-                                    contentScale = ContentScale.Fit,
-                                )
-                                Text(
-                                    component.name,
-                                    color = DotaMuted,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    maxLines = 1,
-                                )
-                            }
-                        }
                     }
                 }
                 if (!item.notes.isNullOrBlank()) {
@@ -1233,7 +1228,7 @@ private fun OfficialNotesBlock(notes: List<PatchNoteLine>) {
         notes.forEach { line ->
             val indent = ((line.indent - 1).coerceAtLeast(0) * 14).dp
             Column(Modifier.padding(start = indent, top = 2.dp)) {
-                Row {
+                Row(verticalAlignment = Alignment.Top) {
                     Text("•  ", color = DotaMuted)
                     Text(
                         buildString {
@@ -1244,7 +1239,7 @@ private fun OfficialNotesBlock(notes: List<PatchNoteLine>) {
                             append(line.text)
                         },
                         color = patchNoteColor(line.text),
-                        style = MaterialTheme.typography.bodyMedium.copy(color = patchNoteColor(line.text)),
+                        style = MaterialTheme.typography.bodyMedium,
                     )
                 }
                 line.info?.takeIf { it.isNotBlank() }?.let { info ->
