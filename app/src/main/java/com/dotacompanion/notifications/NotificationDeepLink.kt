@@ -50,7 +50,11 @@ sealed class NotificationDeepLink {
         ): PendingIntent {
             val (type, id, path) = when (deepLink) {
                 is Match -> Triple(TYPE_MATCH, deepLink.matchId.toString(), "match/${deepLink.matchId}")
-                is Tournament -> Triple(TYPE_TOURNAMENT, deepLink.tournamentId, "tournament/${deepLink.tournamentId}")
+                is Tournament -> Triple(
+                    TYPE_TOURNAMENT,
+                    deepLink.tournamentId,
+                    "tournament/${Uri.encode(deepLink.tournamentId)}",
+                )
                 is Team -> Triple(TYPE_TEAM, deepLink.teamId.toString(), "team/${deepLink.teamId}")
                 LiveTab -> Triple(TYPE_LIVE, "tab", "live")
             }

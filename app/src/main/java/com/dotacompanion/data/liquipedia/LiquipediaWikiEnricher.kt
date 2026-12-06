@@ -1,10 +1,12 @@
 package com.dotacompanion.data.liquipedia
 
+import com.dotacompanion.domain.model.BracketLane
 import com.dotacompanion.domain.model.BracketMatch
 import com.dotacompanion.domain.model.BracketRound
 import com.dotacompanion.domain.model.DataSource
 import com.dotacompanion.domain.model.MatchLifecycle
 import com.dotacompanion.domain.model.MatchSummary
+import com.dotacompanion.domain.model.StandingRow
 import com.dotacompanion.domain.model.TeamSummary
 import com.dotacompanion.domain.model.Tournament
 import com.dotacompanion.domain.model.TournamentDetails
@@ -92,12 +94,13 @@ class LiquipediaWikiEnricher @Inject constructor(
         val bracket = parseBracketRounds(wikitext).ifEmpty {
             com.dotacompanion.data.opendota.BracketBuilder.fromMatchSummaries(scheduled)
         }
+        val standings = buildStandingsFromMatches(scheduled)
 
         return TournamentDetails(
             tournament = enrichedTournament,
             teams = teams,
             matches = scheduled,
-            standings = emptyList(),
+            standings = standings,
             bracket = bracket,
             bracketNote = info["type"],
         )
@@ -136,14 +139,57 @@ class LiquipediaWikiEnricher @Inject constructor(
             base.bracket.isNotEmpty() -> base.bracket
             else -> com.dotacompanion.data.opendota.BracketBuilder.fromMatchSummaries(matches)
         }
+        val standings = base.standings.ifEmpty { wiki.standings }
+            .ifEmpty { buildStandingsFromMatches(matches) }
         return TournamentDetails(
             tournament = mergedTournament,
             teams = teams,
             matches = matches,
-            standings = base.standings.ifEmpty { wiki.standings },
+            standings = standings,
             bracket = bracket,
             bracketNote = wiki.bracketNote ?: base.bracketNote,
         )
+    }
+
+    private fun buildStandingsFromMatches(matches: List<MatchSummary>): List<StandingRow> {
+        data class Rec(var wins: Int = 0, var losses: Int = 0)
+        val past = matches.filter { it.lifecycle == MatchLifecycle.PAST }
+        if (past.isEmpty()) return emptyList()
+        val table = linkedMapOf<String, Rec>()
+        past.forEach { m ->
+            val a = m.radiantName ?: return@forEach
+            val b = m.direName ?: return@forEach
+            table.getOrPut(a) { Rec() }
+            table.getOrPut(b) { Rec() }
+            when (m.radiantWin) {
+                true -> {
+                    table.getValue(a).wins++
+                    table.getValue(b).losses++
+                }
+                false -> {
+                    table.getValue(b).wins++
+                    table.getValue(a).losses++
+                }
+                null -> Unit
+            }
+        }
+        val rows = table.entries
+            .sortedWith(
+                compareByDescending<Map.Entry<String, Rec>> { it.value.wins }
+                    .thenBy { it.value.losses },
+            )
+            .mapIndexed { index, (name, rec) ->
+                StandingRow(
+                    place = (index + 1).toString(),
+                    teamName = name,
+                    matchesPlayed = rec.wins + rec.losses,
+                    wins = rec.wins,
+                    losses = rec.losses,
+                    points = (rec.wins * 3).toString(),
+                )
+            }
+        val cut = (rows.size / 2).coerceAtLeast(1)
+        return rows.mapIndexed { i, row -> row.copy(advancing = i < cut) }
     }
 
     private fun mergeMatches(base: List<MatchSummary>, wiki: List<MatchSummary>): List<MatchSummary> {
@@ -325,12 +371,18 @@ class LiquipediaWikiEnricher @Inject constructor(
         return byRound.toSortedMap().map { (round, matches) ->
             val fromEnd = maxRound - round
             val name = when (fromEnd) {
-                0 -> "Final"
-                1 -> "Semifinals"
+                0 -> if (maxRound >= 3) "Grand Final" else "Final"
+                1 -> if (maxRound >= 4) "Upper Final" else "Semifinals"
                 2 -> "Quarterfinals"
                 else -> "Round $round"
             }
-            BracketRound(name = name, matches = matches)
+            val lane = when {
+                name.contains("Grand", ignoreCase = true) -> BracketLane.GRAND_FINAL
+                name.contains("Upper", ignoreCase = true) -> BracketLane.UPPER
+                name.contains("Lower", ignoreCase = true) -> BracketLane.LOWER
+                else -> BracketLane.MAIN
+            }
+            BracketRound(name = name, matches = matches, lane = lane)
         }
     }
 

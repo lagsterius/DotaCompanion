@@ -251,16 +251,27 @@ class OpenDotaTournamentRepository @Inject constructor(
                 null -> Unit
             }
         }
-        return table.entries
-            .sortedWith(compareByDescending<Map.Entry<String, Rec>> { it.value.wins }.thenBy { it.value.losses })
+        val rows = table.entries
+            .sortedWith(
+                compareByDescending<Map.Entry<String, Rec>> { it.value.wins }
+                    .thenBy { it.value.losses },
+            )
             .mapIndexed { index, (name, rec) ->
+                val played = rec.wins + rec.losses
                 StandingRow(
                     place = (index + 1).toString(),
                     teamName = name,
-                    points = "${rec.wins}-${rec.losses}",
+                    matchesPlayed = played,
+                    wins = rec.wins,
+                    losses = rec.losses,
+                    points = (rec.wins * 3).toString(),
                 )
             }
             .take(24)
+        val qualifyCut = (rows.size / 2).coerceAtLeast(1)
+        return rows.mapIndexed { index, row ->
+            row.copy(advancing = index < qualifyCut)
+        }
     }
 
     private fun formatEpoch(epochSec: Long): String {

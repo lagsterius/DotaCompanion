@@ -1,5 +1,6 @@
 package com.dotacompanion.data.opendota
 
+import com.dotacompanion.domain.model.BracketLane
 import com.dotacompanion.domain.model.BracketMatch
 import com.dotacompanion.domain.model.BracketRound
 import com.dotacompanion.domain.model.MatchLifecycle
@@ -153,9 +154,12 @@ object BracketBuilder {
 
         val labels = roundLabels(roundsCount)
         return rounds.mapIndexed { index, slots ->
+            val name = labels.getOrElse(index) { "Round ${index + 1}" }
+            val isFinal = index == roundsCount - 1
             BracketRound(
-                name = labels.getOrElse(index) { "Round ${index + 1}" },
+                name = name,
                 matches = slots.filterNotNull(),
+                lane = if (isFinal && roundsCount >= 2) BracketLane.GRAND_FINAL else BracketLane.MAIN,
             )
         }.filter { it.matches.isNotEmpty() }
     }
@@ -173,7 +177,13 @@ object BracketBuilder {
     }
 
     private fun roundLabels(count: Int): List<String> {
-        val fromFinal = listOf("Final", "Semifinals", "Quarterfinals", "Round of 16", "Round of 32")
+        val fromFinal = listOf(
+            if (count >= 3) "Grand Final" else "Final",
+            "Semifinals",
+            "Quarterfinals",
+            "Round of 16",
+            "Round of 32",
+        )
         // index 0 = earliest round, last = Final
         return (0 until count).map { i ->
             val fromEnd = count - 1 - i

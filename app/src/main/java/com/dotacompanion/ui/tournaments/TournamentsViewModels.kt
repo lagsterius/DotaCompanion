@@ -146,12 +146,32 @@ class TournamentDetailViewModel @Inject constructor(
                             direLogoUrl = resolveLogo(m.direTeamId, m.direName, m.direLogoUrl),
                         )
                     }
+                    val standings = d.standings.map { row ->
+                        row.copy(
+                            logoUrl = row.logoUrl
+                                ?: row.teamName.trim().lowercase(Locale.US).let { logosByName[it] },
+                        )
+                    }
+                    val bracket = d.bracket.map { round ->
+                        round.copy(
+                            matches = round.matches.map { bm ->
+                                bm.copy(
+                                    team1LogoUrl = bm.team1LogoUrl
+                                        ?: bm.team1Name?.trim()?.lowercase(Locale.US)?.let { logosByName[it] },
+                                    team2LogoUrl = bm.team2LogoUrl
+                                        ?: bm.team2Name?.trim()?.lowercase(Locale.US)?.let { logosByName[it] },
+                                )
+                            },
+                        )
+                    }
                     val localized = d.copy(
                         tournament = d.tournament.copy(
                             name = translator.localize(d.tournament.name, locale),
                         ),
                         teams = teams,
                         matches = matches,
+                        standings = standings,
+                        bracket = bracket,
                     )
                     _state.update { it.copy(loading = false, details = localized) }
                 }

@@ -1,9 +1,5 @@
 package com.dotacompanion.ui.tournaments
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -13,12 +9,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -47,18 +40,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dotacompanion.R
-import com.dotacompanion.domain.model.BracketMatch
-import com.dotacompanion.domain.model.BracketRound
 import com.dotacompanion.domain.model.DataSource
 import com.dotacompanion.domain.model.MatchLifecycle
 import com.dotacompanion.domain.model.MatchSummary
@@ -253,6 +240,18 @@ fun TournamentDetailScreen(
             state.details == null -> EmptyBox()
             else -> {
                 val d = state.details!!
+                val showGroup = d.standings.isNotEmpty()
+                val showPlayoff = d.bracket.isNotEmpty()
+                var stageOrdinal by rememberSaveable(d.tournament.id) {
+                    mutableIntStateOf(
+                        when {
+                            showPlayoff && !showGroup -> TournamentStageTab.PLAYOFF.ordinal
+                            else -> TournamentStageTab.GROUP.ordinal
+                        },
+                    )
+                }
+                val stageTab = TournamentStageTab.entries
+                    .getOrElse(stageOrdinal) { TournamentStageTab.GROUP }
                 val live = remember(d.matches) {
                     d.matches.filter { it.lifecycle == MatchLifecycle.LIVE }
                 }
@@ -290,23 +289,41 @@ fun TournamentDetailScreen(
                             }
                         }
                     }
-                    if (d.standings.isNotEmpty()) {
-                        item { SectionTitle(stringResource(R.string.standings)) }
-                        items(d.standings, contentType = { "standing" }) { row ->
-                            DotaPanel {
-                                Text("${row.place}. ${row.teamName}", color = DotaCream)
-                                row.points?.let { Text(it, color = DotaGold) }
-                                row.prize?.let { Text(it, color = DotaGold) }
-                            }
-                        }
-                    }
-                    if (d.bracket.isNotEmpty()) {
-                        item { SectionTitle(stringResource(R.string.bracket)) }
+                    if (showGroup || showPlayoff) {
                         item {
-                            TournamentBracketView(
-                                rounds = d.bracket,
-                                onOpenMatch = onOpenMatch,
+                            SectionTitle(stringResource(R.string.tournament_bracket_title))
+                        }
+                        item {
+                            TournamentStageTabs(
+                                selected = stageTab,
+                                showGroup = showGroup,
+                                showPlayoff = showPlayoff,
+                                onSelect = { stageOrdinal = it.ordinal },
                             )
+                        }
+                        item {
+                            when {
+                                stageTab == TournamentStageTab.GROUP && showGroup ->
+                                    GroupStageTable(
+                                        standings = d.standings,
+                                        onOpenTeam = onOpenTeam,
+                                    )
+                                stageTab == TournamentStageTab.PLAYOFF && showPlayoff ->
+                                    PlayoffBracketBoard(
+                                        rounds = d.bracket,
+                                        onOpenMatch = onOpenMatch,
+                                    )
+                                showPlayoff ->
+                                    PlayoffBracketBoard(
+                                        rounds = d.bracket,
+                                        onOpenMatch = onOpenMatch,
+                                    )
+                                showGroup ->
+                                    GroupStageTable(
+                                        standings = d.standings,
+                                        onOpenTeam = onOpenTeam,
+                                    )
+                            }
                         }
                     }
                     if (d.teams.isNotEmpty()) {
@@ -443,94 +460,4 @@ private fun TournamentMatchRow(
 private fun formatMatchSchedule(epochSec: Long?): String {
     if (epochSec == null || epochSec <= 0L) return "TBD"
     return MatchScheduleFormat.get()!!.format(Date(epochSec * 1000))
-}
-
-@Composable
-private fun TournamentBracketView(
-    rounds: List<BracketRound>,
-    onOpenMatch: (Long) -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        rounds.forEach { round ->
-            Column(
-                modifier = Modifier.width(168.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Text(
-                    round.name,
-                    color = DotaGold,
-                    style = MaterialTheme.typography.labelLarge,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                round.matches.forEach { match ->
-                    BracketMatchCard(match = match, onOpenMatch = onOpenMatch)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun BracketMatchCard(
-    match: BracketMatch,
-    onOpenMatch: (Long) -> Unit,
-) {
-    val tbd = stringResource(R.string.tbd)
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RectangleShape)
-            .background(Color(0xFF1A191C))
-            .border(1.dp, com.dotacompanion.ui.theme.DotaHairline, RectangleShape)
-            .then(
-                if (match.matchId != null && match.matchId > 0) {
-                    Modifier.clickable { onOpenMatch(match.matchId) }
-                } else {
-                    Modifier
-                },
-            )
-            .padding(10.dp),
-    ) {
-        BracketTeamLine(
-            name = match.team1Name ?: tbd,
-            score = match.team1Score,
-            won = match.winner == 1,
-        )
-        Spacer(Modifier.height(6.dp))
-        BracketTeamLine(
-            name = match.team2Name ?: tbd,
-            score = match.team2Score,
-            won = match.winner == 2,
-        )
-    }
-}
-
-@Composable
-private fun BracketTeamLine(name: String, score: Int?, won: Boolean) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = name,
-            color = if (won) DotaGold else DotaCream,
-            fontWeight = if (won) FontWeight.Bold else FontWeight.Normal,
-            fontSize = 13.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-        Text(
-            text = score?.toString() ?: "—",
-            color = if (won) DotaGold else DotaMuted,
-            fontWeight = FontWeight.SemiBold,
-            fontSize = 13.sp,
-        )
-    }
 }

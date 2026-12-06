@@ -37,9 +37,13 @@ data class TournamentDetails(
 )
 
 @Serializable
+enum class BracketLane { MAIN, UPPER, LOWER, GRAND_FINAL }
+
+@Serializable
 data class BracketRound(
     val name: String,
     val matches: List<BracketMatch> = emptyList(),
+    val lane: BracketLane = BracketLane.MAIN,
 )
 
 @Serializable
@@ -47,6 +51,8 @@ data class BracketMatch(
     val id: String,
     val team1Name: String? = null,
     val team2Name: String? = null,
+    val team1LogoUrl: String? = null,
+    val team2LogoUrl: String? = null,
     val team1Score: Int? = null,
     val team2Score: Int? = null,
     val winner: Int? = null,
@@ -59,8 +65,14 @@ data class StandingRow(
     val place: String,
     val teamName: String,
     val teamId: String? = null,
+    val logoUrl: String? = null,
+    val matchesPlayed: Int? = null,
+    val wins: Int? = null,
+    val losses: Int? = null,
     val points: String? = null,
     val prize: String? = null,
+    /** True = green qualify bar, false = red, null = none. */
+    val advancing: Boolean? = null,
 )
 
 @Serializable
