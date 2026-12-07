@@ -2,7 +2,7 @@
 <resources>
     <string name="app_name">Dota Companion</string>
     <string name="nav_tournaments">Tournaments</string>
-    <string name="nav_live">Live</string>
+    <string name="nav_live">Matches</string>
     <string name="nav_news">News</string>
     <string name="nav_wiki">Wiki</string>
     <string name="nav_more">More</string>
@@ -119,6 +119,12 @@
     <string name="live_match_untitled">Pro match</string>
     <string name="heroes">Heroes</string>
     <string name="win_rate">Win rate</string>
+    <string name="win_rate_patch">Patch win rate</string>
+    <string name="win_rate_overall">Overall win rate</string>
+    <string name="series_game">Game %1$d</string>
+    <string name="load_more_players">Load more</string>
+    <string name="section_favorites">Favorites</string>
+    <string name="section_top_players">Top rankings</string>
     <string name="wins">Wins</string>
     <string name="losses">Losses</string>
     <string name="rating">Rating</string>

@@ -77,10 +77,12 @@ import com.dotacompanion.domain.model.PatchHeroChange
 import com.dotacompanion.domain.model.PatchIndexEntry
 import com.dotacompanion.domain.model.PatchNoteLine
 import com.dotacompanion.domain.model.PatchNotes
+import com.dotacompanion.domain.model.FavoriteType
 import com.dotacompanion.domain.model.PlayerSummary
 import com.dotacompanion.domain.model.RegionLeaderboard
 import com.dotacompanion.domain.model.TeamSummary
 import com.dotacompanion.domain.repository.PlayerRepository
+import com.dotacompanion.domain.repository.PreferencesRepository
 import com.dotacompanion.domain.repository.TeamRepository
 import com.dotacompanion.domain.repository.WikiRepository
 import com.dotacompanion.ui.components.DotaPanel
@@ -104,10 +106,14 @@ import java.util.Date
 import java.util.Locale
 import javax.inject.Inject
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -116,12 +122,15 @@ enum class WikiSection { PLAYERS, TEAMS, HEROES, ITEMS, PATCHES, RANKINGS }
 data class WikiUiState(
     val query: String = "",
     val loadingPlayers: Boolean = false,
+    val loadingMorePlayers: Boolean = false,
     val loadingTeams: Boolean = false,
     val loadingHeroes: Boolean = false,
     val loadingItems: Boolean = false,
     val loadingPatches: Boolean = false,
     val loadingRankings: Boolean = false,
     val players: List<PlayerSummary> = emptyList(),
+    val playersLimit: Int = 200,
+    val playersHasMore: Boolean = false,
     val teams: List<TeamSummary> = emptyList(),
     val heroes: List<Hero> = emptyList(),
     val items: List<GameItem> = emptyList(),
@@ -144,10 +153,12 @@ class WikiViewModel @Inject constructor(
     private val wikiRepository: WikiRepository,
     private val teamRepository: TeamRepository,
     private val playerRepository: PlayerRepository,
+    private val preferencesRepository: PreferencesRepository,
 ) : ViewModel() {
     private val _state = MutableStateFlow(WikiUiState())
     val state: StateFlow<WikiUiState> = _state.asStateFlow()
     private var searchJob: Job? = null
+    private var cachedLeaderboard: RegionLeaderboard? = null
 
     fun ensureSection(section: WikiSection) {
         when (section) {
@@ -181,12 +192,19 @@ class WikiViewModel @Inject constructor(
         }
         if (!force && (_state.value.players.isNotEmpty() || _state.value.loadingPlayers)) return
         viewModelScope.launch {
-            _state.update { it.copy(loadingPlayers = true, errorPlayers = null) }
-            // Seed with a broad OpenDota search of known pros via empty→top teams' peers is heavy;
-            // use a light default query that returns active pro names.
-            playerRepository.searchPlayers("a")
-                .onSuccess { list ->
-                    _state.update { it.copy(loadingPlayers = false, players = list.take(40)) }
+            _state.update {
+                it.copy(loadingPlayers = true, errorPlayers = null, playersLimit = 200)
+            }
+            runCatching { buildDefaultPlayers(limit = 200) }
+                .onSuccess { (players, hasMore) ->
+                    _state.update {
+                        it.copy(
+                            loadingPlayers = false,
+                            players = players,
+                            playersHasMore = hasMore,
+                            errorPlayers = null,
+                        )
+                    }
                 }
                 .onFailure { e ->
                     _state.update { it.copy(loadingPlayers = false, errorPlayers = e) }
@@ -194,23 +212,128 @@ class WikiViewModel @Inject constructor(
         }
     }
 
+    fun loadMorePlayers() {
+        if (_state.value.loadingMorePlayers || !_state.value.playersHasMore) return
+        if (_state.value.query.isNotBlank()) return
+        viewModelScope.launch {
+            val nextLimit = _state.value.playersLimit + 100
+            _state.update { it.copy(loadingMorePlayers = true) }
+            runCatching { buildDefaultPlayers(limit = nextLimit) }
+                .onSuccess { (players, hasMore) ->
+                    _state.update {
+                        it.copy(
+                            loadingMorePlayers = false,
+                            players = players,
+                            playersLimit = nextLimit,
+                            playersHasMore = hasMore,
+                        )
+                    }
+                }
+                .onFailure {
+                    _state.update { it.copy(loadingMorePlayers = false) }
+                }
+        }
+    }
+
+    private suspend fun buildDefaultPlayers(limit: Int): Pair<List<PlayerSummary>, Boolean> {
+        val favoriteIds = preferencesRepository.favorites.first()
+            .filter { it.type == FavoriteType.PLAYER }
+            .mapNotNull { it.id.toLongOrNull() }
+            .distinct()
+        val resolvedFavorites = coroutineScope {
+            favoriteIds.map { accountId ->
+                async {
+                    val details = playerRepository.getPlayer(accountId).getOrNull()
+                    details?.summary?.copy(
+                        favorite = true,
+                        leaderboardRank = details.leaderboardRank,
+                    ) ?: PlayerSummary(
+                        accountId = accountId,
+                        name = "Player $accountId",
+                        favorite = true,
+                    )
+                }
+            }.awaitAll()
+        }
+
+        val board = cachedLeaderboard
+            ?: wikiRepository.getLeaderboard(LeaderboardRegion.EUROPE).getOrNull()?.also {
+                cachedLeaderboard = it
+            }
+        val entries = board?.entries.orEmpty()
+        val slice = entries.take(limit)
+        val favoriteNames = resolvedFavorites.map { it.name.lowercase(Locale.US) }.toSet()
+        val rankingPlayers = slice.mapNotNull { entry ->
+            if (entry.name.lowercase(Locale.US) in favoriteNames) return@mapNotNull null
+            // Synthetic id: negative hash so list keys stay unique until resolved on tap.
+            val syntheticId = -1L - (entry.name.lowercase(Locale.US).hashCode().toLong() and 0x7fffffff)
+            PlayerSummary(
+                accountId = syntheticId,
+                name = entry.name,
+                countryCode = entry.countryCode,
+                leaderboardRank = entry.rank,
+                personaname = entry.teamTag,
+            )
+        }
+        val hasMore = entries.size > limit
+        return (resolvedFavorites + rankingPlayers) to hasMore
+    }
+
     private fun searchPlayers(query: String) {
         val q = query.trim()
         if (q.isEmpty()) {
-            _state.update { it.copy(players = emptyList()) }
+            _state.update { it.copy(players = emptyList(), playersHasMore = false) }
             loadPlayers(force = true)
             return
         }
         viewModelScope.launch {
-            _state.update { it.copy(loadingPlayers = true, errorPlayers = null) }
+            _state.update { it.copy(loadingPlayers = true, errorPlayers = null, playersHasMore = false) }
             playerRepository.searchPlayers(q)
                 .onSuccess { list ->
-                    _state.update { it.copy(loadingPlayers = false, players = list) }
+                    val exact = list.filter {
+                        it.name.equals(q, ignoreCase = true) ||
+                            it.personaname.equals(q, ignoreCase = true)
+                    }
+                    val others = list.filter { player ->
+                        exact.none { it.accountId == player.accountId }
+                    }
+                    val rankedExact = coroutineScope {
+                        exact.map { player ->
+                            async {
+                                val rank = playerRepository.getPlayer(player.accountId)
+                                    .getOrNull()?.leaderboardRank
+                                player.copy(leaderboardRank = rank)
+                            }
+                        }.awaitAll()
+                            .sortedWith(
+                                compareBy<PlayerSummary> { it.leaderboardRank ?: Int.MAX_VALUE }
+                                    .thenBy { it.name.lowercase(Locale.US) },
+                            )
+                    }
+                    _state.update {
+                        it.copy(loadingPlayers = false, players = rankedExact + others)
+                    }
                 }
                 .onFailure { e ->
                     _state.update { it.copy(loadingPlayers = false, errorPlayers = e) }
                 }
         }
+    }
+
+    fun openPlayerRow(player: PlayerSummary, onOpenPlayer: (Long) -> Unit) {
+        if (player.accountId > 0L) {
+            onOpenPlayer(player.accountId)
+            return
+        }
+        openLeaderboardPlayer(
+            LeaderboardEntry(
+                rank = player.leaderboardRank ?: 0,
+                name = player.name,
+                teamTag = player.personaname,
+                countryCode = player.countryCode,
+            ),
+            onOpenPlayer,
+        )
     }
 
     fun loadTeams(force: Boolean = false) {
@@ -222,13 +345,28 @@ class WikiViewModel @Inject constructor(
         if (!force && (_state.value.teams.isNotEmpty() || _state.value.loadingTeams)) return
         viewModelScope.launch {
             _state.update { it.copy(loadingTeams = true, errorTeams = null) }
-            teamRepository.getProTeams()
-                .onSuccess { teams ->
-                    _state.update { it.copy(loadingTeams = false, teams = teams.take(60)) }
+            runCatching {
+                val favoriteIds = preferencesRepository.favorites.first()
+                    .filter { it.type == FavoriteType.TEAM }
+                    .mapNotNull { it.id.toLongOrNull() }
+                    .distinct()
+                val favoriteTeams = coroutineScope {
+                    favoriteIds.map { id ->
+                        async {
+                            val summary = teamRepository.getTeam(id).getOrNull()?.summary
+                                ?: TeamSummary(id = id, name = "Team $id")
+                            summary.copy(favorite = true)
+                        }
+                    }.awaitAll()
                 }
-                .onFailure { e ->
-                    _state.update { it.copy(loadingTeams = false, errorTeams = e) }
-                }
+                val pro = teamRepository.getProTeams().getOrDefault(emptyList())
+                val favSet = favoriteIds.toSet()
+                favoriteTeams + pro.filter { it.id !in favSet }.take(60)
+            }.onSuccess { teams ->
+                _state.update { it.copy(loadingTeams = false, teams = teams) }
+            }.onFailure { e ->
+                _state.update { it.copy(loadingTeams = false, errorTeams = e) }
+            }
         }
     }
 
@@ -519,7 +657,8 @@ fun WikiScreen(
                         WikiSection.PLAYERS -> PlayersPage(
                             state = state,
                             onRetry = { viewModel.loadPlayers(force = true) },
-                            onOpenPlayer = onOpenPlayer,
+                            onOpenPlayer = { player -> viewModel.openPlayerRow(player, onOpenPlayer) },
+                            onLoadMore = viewModel::loadMorePlayers,
                         )
                         WikiSection.TEAMS -> TeamsPage(
                             state = state,
@@ -609,7 +748,7 @@ private fun RankingsPage(
             ) {
                 items(
                     entries,
-                    key = { it.rank },
+                    key = { "${it.rank}|${it.name}|${it.teamId ?: 0}" },
                     contentType = { "rank" },
                 ) { entry ->
                     val resolving = state.resolvingPlayerName == entry.name
@@ -655,42 +794,103 @@ private fun RankingsPage(
 private fun PlayersPage(
     state: WikiUiState,
     onRetry: () -> Unit,
-    onOpenPlayer: (Long) -> Unit,
+    onOpenPlayer: (PlayerSummary) -> Unit,
+    onLoadMore: () -> Unit,
 ) {
     when {
         state.loadingPlayers && state.players.isEmpty() -> LoadingBox()
         state.errorPlayers != null && state.players.isEmpty() ->
             ErrorBox(state.errorPlayers, onRetry = onRetry)
         state.players.isEmpty() -> EmptyBox()
-        else -> LazyColumn(
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.fillMaxSize(),
-        ) {
-            items(
-                state.players,
-                key = { it.accountId },
-                contentType = { "player" },
-            ) { player ->
-                DotaPanel(onClick = { onOpenPlayer(player.accountId) }) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        ThumbAsyncImage(
-                            model = player.avatarUrl,
-                            contentDescription = null,
-                            modifier = Modifier.clip(CircleShape),
-                            size = 40.dp,
-                            contentScale = ContentScale.Crop,
+        else -> {
+            val favorites = state.players.filter { it.favorite }
+            val rest = state.players.filterNot { it.favorite }
+            LazyColumn(
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                if (favorites.isNotEmpty() && state.query.isBlank()) {
+                    item { SectionTitle(stringResource(R.string.section_favorites)) }
+                    items(
+                        favorites,
+                        key = { "fav-${it.accountId}" },
+                        contentType = { "player" },
+                    ) { player ->
+                        PlayerRow(
+                            player = player,
+                            resolving = state.resolvingPlayerName == player.name,
+                            onClick = { onOpenPlayer(player) },
                         )
-                        Column(Modifier.padding(start = 12.dp)) {
+                    }
+                }
+                if (rest.isNotEmpty() && state.query.isBlank()) {
+                    item { SectionTitle(stringResource(R.string.section_top_players)) }
+                }
+                items(
+                    if (state.query.isBlank()) rest else state.players,
+                    key = { "p-${it.accountId}-${it.name}" },
+                    contentType = { "player" },
+                ) { player ->
+                    PlayerRow(
+                        player = player,
+                        resolving = state.resolvingPlayerName == player.name,
+                        onClick = { onOpenPlayer(player) },
+                    )
+                }
+                if (state.playersHasMore && state.query.isBlank()) {
+                    item {
+                        DotaPanel(onClick = onLoadMore) {
                             Text(
-                                player.name,
-                                color = DotaCream,
+                                if (state.loadingMorePlayers) {
+                                    stringResource(R.string.loading)
+                                } else {
+                                    stringResource(R.string.load_more_players)
+                                },
+                                color = DotaGold,
+                                modifier = Modifier.fillMaxWidth(),
                                 style = MaterialTheme.typography.titleMedium,
                             )
-                            player.countryCode?.let { Text(it, color = DotaMuted) }
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlayerRow(
+    player: PlayerSummary,
+    resolving: Boolean = false,
+    onClick: () -> Unit,
+) {
+    DotaPanel(onClick = { if (!resolving) onClick() }) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            ThumbAsyncImage(
+                model = player.avatarUrl,
+                contentDescription = null,
+                modifier = Modifier.clip(CircleShape),
+                size = 40.dp,
+                contentScale = ContentScale.Crop,
+            )
+            Column(Modifier.padding(start = 12.dp).weight(1f)) {
+                Text(
+                    player.name,
+                    color = DotaCream,
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                val meta = listOfNotNull(
+                    player.leaderboardRank?.let { "#$it" },
+                    player.personaname?.takeIf { player.accountId <= 0 }?.let { "[$it]" },
+                    player.countryCode,
+                ).joinToString(" · ")
+                if (meta.isNotBlank()) {
+                    Text(meta, color = DotaMuted)
+                }
+            }
+            if (resolving) {
+                Text("…", color = DotaMuted)
             }
         }
     }
@@ -707,35 +907,56 @@ private fun TeamsPage(
         state.errorTeams != null && state.teams.isEmpty() ->
             ErrorBox(state.errorTeams, onRetry = onRetry)
         state.teams.isEmpty() -> EmptyBox()
-        else -> LazyColumn(
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.fillMaxSize(),
-        ) {
-            items(
-                state.teams,
-                key = { it.id },
-                contentType = { "team" },
-            ) { team ->
-                DotaPanel(onClick = { onOpenTeam(team.id) }) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        ThumbAsyncImage(
-                            model = team.logoUrl
-                                ?: "https://steamcdn-a.akamaihd.net/apps/dota2/images/team_logos/${team.id}.png",
-                            contentDescription = null,
-                            modifier = Modifier.clip(RoundedCornerShape(4.dp)),
-                            size = 40.dp,
-                            contentScale = ContentScale.Fit,
-                        )
-                        Column(Modifier.padding(start = 12.dp)) {
-                            Text(team.name, color = DotaCream, style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                "Rating ${team.rating?.toInt() ?: "—"} · ${team.wins ?: 0}W ${team.losses ?: 0}L",
-                                color = DotaMuted,
-                            )
-                        }
+        else -> {
+            val favorites = state.teams.filter { it.favorite }
+            val rest = state.teams.filterNot { it.favorite }
+            LazyColumn(
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                if (favorites.isNotEmpty() && state.query.isBlank()) {
+                    item { SectionTitle(stringResource(R.string.section_favorites)) }
+                    items(favorites, key = { "fav-team-${it.id}" }, contentType = { "team" }) { team ->
+                        TeamRow(team = team, onClick = { onOpenTeam(team.id) })
                     }
                 }
+                if (rest.isNotEmpty() && state.query.isBlank() && favorites.isNotEmpty()) {
+                    item { SectionTitle(stringResource(R.string.teams)) }
+                }
+                items(
+                    if (state.query.isBlank()) rest else state.teams,
+                    key = { "team-${it.id}" },
+                    contentType = { "team" },
+                ) { team ->
+                    TeamRow(team = team, onClick = { onOpenTeam(team.id) })
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TeamRow(
+    team: TeamSummary,
+    onClick: () -> Unit,
+) {
+    DotaPanel(onClick = onClick) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            ThumbAsyncImage(
+                model = team.logoUrl
+                    ?: "https://steamcdn-a.akamaihd.net/apps/dota2/images/team_logos/${team.id}.png",
+                contentDescription = null,
+                modifier = Modifier.clip(RoundedCornerShape(4.dp)),
+                size = 40.dp,
+                contentScale = ContentScale.Fit,
+            )
+            Column(Modifier.padding(start = 12.dp)) {
+                Text(team.name, color = DotaCream, style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "Rating ${team.rating?.toInt() ?: "—"} · ${team.wins ?: 0}W ${team.losses ?: 0}L",
+                    color = DotaMuted,
+                )
             }
         }
     }

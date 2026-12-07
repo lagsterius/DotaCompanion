@@ -84,6 +84,7 @@ data class TeamSummary(
     val rating: Double? = null,
     val wins: Int? = null,
     val losses: Int? = null,
+    val favorite: Boolean = false,
 )
 
 data class TeamDetails(
@@ -104,6 +105,9 @@ data class PlayerSummary(
     val role: String? = null,
     val gamesPlayed: Int? = null,
     val wins: Int? = null,
+    /** Immortal leaderboard place when known. */
+    val leaderboardRank: Int? = null,
+    val favorite: Boolean = false,
 )
 
 data class PlayerDetails(
@@ -166,6 +170,7 @@ data class MatchSummary(
     val duration: Int? = null,
     val startTime: Long? = null,
     val leagueName: String? = null,
+    val seriesId: Long? = null,
     val heroId: Int? = null,
     val kills: Int? = null,
     val deaths: Int? = null,
@@ -191,6 +196,7 @@ data class MatchDetails(
     val radiantLogoUrl: String? = null,
     val direLogoUrl: String? = null,
     val leagueName: String? = null,
+    val seriesId: Long? = null,
     val radiantNetWorth: Int? = null,
     val direNetWorth: Int? = null,
     val bans: List<Int> = emptyList(),
@@ -291,7 +297,12 @@ data class Hero(
     val baseAgi: Double? = null,
     val baseInt: Double? = null,
     val moveSpeed: Int? = null,
+    /** @deprecated Prefer [patchWinRate] / [overallWinRate]. */
     val winRate: Double? = null,
+    /** Pub win rate across MMR brackets for the current patch. */
+    val patchWinRate: Double? = null,
+    /** Pro win rate when available, otherwise same as [patchWinRate]. */
+    val overallWinRate: Double? = null,
     val pickRate: Double? = null,
     val abilities: List<HeroAbility> = emptyList(),
 )

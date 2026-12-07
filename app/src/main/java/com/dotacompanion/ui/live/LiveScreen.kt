@@ -23,12 +23,18 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.Icon
+import androidx.compose.material3.ScrollableTabRow
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRowDefaults
+import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,15 +53,22 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.dotacompanion.R
 import com.dotacompanion.domain.model.LiveGame
+import com.dotacompanion.domain.model.MatchLifecycle
+import com.dotacompanion.domain.model.MatchSummary
 import com.dotacompanion.domain.repository.MatchRepository
 import com.dotacompanion.ui.components.DotaPullRefresh
 import com.dotacompanion.ui.components.EmptyBox
 import com.dotacompanion.ui.components.ErrorBox
 import com.dotacompanion.ui.components.LoadingBox
+import com.dotacompanion.ui.components.SwipeableTabs
 import com.dotacompanion.ui.components.ThumbAsyncImage
 import com.dotacompanion.ui.theme.DotaCream
+import com.dotacompanion.ui.theme.DotaGold
 import com.dotacompanion.ui.theme.DotaMuted
 import dagger.hilt.android.lifecycle.HiltViewModel
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import javax.inject.Inject
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -69,9 +82,13 @@ private val LiveCardBg = Color(0xFF2E2F36)
 private val LiveCardSide = Color(0xFF3A3B44)
 private val LiveOrange = Color(0xFFFF8A3D)
 
-data class LiveUiState(
+enum class MatchesTab { LIVE, UPCOMING, PAST }
+
+data class MatchesUiState(
     val loading: Boolean = true,
-    val games: List<LiveGame> = emptyList(),
+    val live: List<LiveGame> = emptyList(),
+    val upcoming: List<MatchSummary> = emptyList(),
+    val past: List<MatchSummary> = emptyList(),
     val error: Throwable? = null,
 )
 
@@ -79,24 +96,62 @@ data class LiveUiState(
 class LiveViewModel @Inject constructor(
     private val matchRepository: MatchRepository,
 ) : ViewModel() {
-    private val _state = MutableStateFlow(LiveUiState())
-    val state: StateFlow<LiveUiState> = _state.asStateFlow()
+    private val _state = MutableStateFlow(MatchesUiState())
+    val state: StateFlow<MatchesUiState> = _state.asStateFlow()
+    private var lastUpcomingAt = 0L
+    private var lastPastAt = 0L
 
     init {
         viewModelScope.launch {
             while (isActive) {
-                refresh(silent = _state.value.games.isNotEmpty())
+                refresh(
+                    silent = _state.value.live.isNotEmpty() || _state.value.past.isNotEmpty(),
+                    includeUpcoming = true,
+                    includePast = true,
+                )
                 delay(30_000)
             }
         }
     }
 
-    fun refresh(silent: Boolean = false) {
+    fun refresh(
+        silent: Boolean = false,
+        includeUpcoming: Boolean = true,
+        includePast: Boolean = true,
+    ) {
         viewModelScope.launch {
             if (!silent) _state.update { it.copy(loading = true, error = null) }
-            matchRepository.getLiveGames()
-                .onSuccess { games -> _state.update { it.copy(loading = false, games = games, error = null) } }
-                .onFailure { e -> _state.update { it.copy(loading = false, error = e) } }
+            val now = System.currentTimeMillis()
+            val liveResult = matchRepository.getLiveGames()
+            val forceLists = !silent
+            val pastResult = if (includePast && (forceLists || now - lastPastAt > 60_000L)) {
+                matchRepository.getRecentProMatches().also {
+                    if (it.isSuccess) lastPastAt = now
+                }
+            } else {
+                Result.success(_state.value.past)
+            }
+            val upcomingResult = if (includeUpcoming && (forceLists || now - lastUpcomingAt > 120_000L)) {
+                matchRepository.getUpcomingProMatches().also {
+                    if (it.isSuccess) lastUpcomingAt = now
+                }
+            } else {
+                Result.success(_state.value.upcoming)
+            }
+            val live = liveResult.getOrDefault(_state.value.live)
+            val past = pastResult.getOrDefault(_state.value.past)
+            val upcoming = upcomingResult.getOrDefault(_state.value.upcoming)
+            val error = liveResult.exceptionOrNull()
+                ?: pastResult.exceptionOrNull()?.takeIf { live.isEmpty() && past.isEmpty() }
+            _state.update {
+                it.copy(
+                    loading = false,
+                    live = live,
+                    past = past,
+                    upcoming = upcoming,
+                    error = error,
+                )
+            }
         }
     }
 }
@@ -108,38 +163,157 @@ fun LiveScreen(
     viewModel: LiveViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    var tab by rememberSaveable { mutableIntStateOf(0) }
+    var visualTab by rememberSaveable { mutableIntStateOf(0) }
     var pullRefreshing by remember { mutableStateOf(false) }
+    val tabs = MatchesTab.entries
     LaunchedEffect(Unit) { viewModel.refresh() }
     LaunchedEffect(state.loading) {
         if (!state.loading) pullRefreshing = false
     }
 
-    DotaPullRefresh(
-        refreshing = pullRefreshing || (state.loading && state.games.isNotEmpty()),
-        onRefresh = {
-            pullRefreshing = true
-            viewModel.refresh()
-        },
-        modifier = Modifier.fillMaxSize().statusBarsPadding(),
-    ) {
-        when {
-            state.loading && state.games.isEmpty() -> LoadingBox()
-            state.error != null && state.games.isEmpty() ->
-                ErrorBox(state.error) { viewModel.refresh() }
-            state.games.isEmpty() -> EmptyBox()
-            else -> LazyColumn(
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.fillMaxSize(),
-            ) {
-                items(state.games, key = { it.matchId ?: it.hashCode().toLong() }) { game ->
-                    LiveMatchCard(
-                        game = game,
-                        onClick = { onOpenMatch(game.matchId) },
-                        onOpenTeam = onOpenTeam,
+    Column(Modifier.fillMaxSize().statusBarsPadding()) {
+        ScrollableTabRow(
+            selectedTabIndex = visualTab.coerceIn(0, tabs.lastIndex),
+            containerColor = Color.Transparent,
+            contentColor = DotaGold,
+            edgePadding = 12.dp,
+            indicator = { positions ->
+                val i = visualTab.coerceIn(0, positions.lastIndex)
+                if (i in positions.indices) {
+                    TabRowDefaults.SecondaryIndicator(
+                        modifier = Modifier.tabIndicatorOffset(positions[i]),
+                        color = DotaGold,
                     )
                 }
+            },
+            divider = {},
+        ) {
+            tabs.forEachIndexed { i, matchesTab ->
+                Tab(
+                    selected = visualTab == i,
+                    onClick = {
+                        visualTab = i
+                        tab = i
+                    },
+                    text = {
+                        Text(
+                            stringResource(
+                                when (matchesTab) {
+                                    MatchesTab.LIVE -> R.string.tab_running
+                                    MatchesTab.UPCOMING -> R.string.tab_upcoming
+                                    MatchesTab.PAST -> R.string.tab_past
+                                },
+                            ),
+                        )
+                    },
+                    selectedContentColor = DotaGold,
+                    unselectedContentColor = DotaMuted,
+                )
             }
+        }
+
+        DotaPullRefresh(
+            refreshing = pullRefreshing || (state.loading && hasAny(state)),
+            onRefresh = {
+                pullRefreshing = true
+                viewModel.refresh()
+            },
+            modifier = Modifier.weight(1f),
+        ) {
+            when {
+                state.loading && !hasAny(state) -> LoadingBox()
+                state.error != null && !hasAny(state) ->
+                    ErrorBox(state.error) { viewModel.refresh() }
+                else -> SwipeableTabs(
+                    pageCount = tabs.size,
+                    selectedPage = tab,
+                    onPageChange = { tab = it },
+                    onVisualPageChange = { visualTab = it },
+                    modifier = Modifier.fillMaxSize(),
+                ) { page ->
+                    when (tabs[page]) {
+                        MatchesTab.LIVE -> LiveGamesList(
+                            games = state.live,
+                            onOpenMatch = onOpenMatch,
+                            onOpenTeam = onOpenTeam,
+                        )
+                        MatchesTab.UPCOMING -> SummaryMatchesList(
+                            matches = state.upcoming,
+                            onOpenMatch = onOpenMatch,
+                            onOpenTeam = onOpenTeam,
+                        )
+                        MatchesTab.PAST -> SummaryMatchesList(
+                            matches = state.past,
+                            onOpenMatch = onOpenMatch,
+                            onOpenTeam = onOpenTeam,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun hasAny(state: MatchesUiState): Boolean =
+    state.live.isNotEmpty() || state.upcoming.isNotEmpty() || state.past.isNotEmpty()
+
+@Composable
+private fun LiveGamesList(
+    games: List<LiveGame>,
+    onOpenMatch: (Long?) -> Unit,
+    onOpenTeam: (Long) -> Unit,
+) {
+    if (games.isEmpty()) {
+        EmptyBox()
+        return
+    }
+    LazyColumn(
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        items(games, key = { it.matchId ?: it.hashCode().toLong() }) { game ->
+            LiveMatchCard(
+                game = game,
+                onClick = { onOpenMatch(game.matchId) },
+                onOpenTeam = onOpenTeam,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SummaryMatchesList(
+    matches: List<MatchSummary>,
+    onOpenMatch: (Long?) -> Unit,
+    onOpenTeam: (Long) -> Unit,
+) {
+    if (matches.isEmpty()) {
+        EmptyBox()
+        return
+    }
+    val timeFmt = remember {
+        SimpleDateFormat("dd MMM · HH:mm", Locale.getDefault())
+    }
+    LazyColumn(
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        items(
+            matches,
+            key = {
+                if (it.matchId > 0) it.matchId
+                else listOfNotNull(it.radiantName, it.direName, it.startTime).joinToString().hashCode().toLong()
+            },
+        ) { match ->
+            SummaryMatchCard(
+                match = match,
+                timeLabel = match.startTime?.let { timeFmt.format(Date(it * 1000)) },
+                onClick = { if (match.matchId > 0) onOpenMatch(match.matchId) },
+                onOpenTeam = onOpenTeam,
+            )
         }
     }
 }
@@ -215,6 +389,73 @@ private fun LiveMatchCard(
                 contentDescription = null,
                 tint = DotaMuted,
                 modifier = Modifier.size(28.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SummaryMatchCard(
+    match: MatchSummary,
+    timeLabel: String?,
+    onClick: () -> Unit,
+    onOpenTeam: (Long) -> Unit,
+) {
+    val clickable = match.matchId > 0
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RectangleShape)
+            .background(LiveCardBg)
+            .border(1.dp, com.dotacompanion.ui.theme.DotaHairline, RectangleShape)
+            .then(if (clickable) Modifier.clickable(onClick = onClick) else Modifier)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+    ) {
+        Column(Modifier.weight(1f)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = match.leagueName?.take(36)
+                        ?: stringResource(R.string.live_match_untitled),
+                    color = DotaCream,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 14.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                when (match.lifecycle) {
+                    MatchLifecycle.UPCOMING ->
+                        Text(
+                            timeLabel ?: stringResource(R.string.tab_upcoming),
+                            color = DotaGold,
+                            fontSize = 12.sp,
+                        )
+                    MatchLifecycle.PAST ->
+                        Text(
+                            timeLabel.orEmpty(),
+                            color = DotaMuted,
+                            fontSize = 12.sp,
+                        )
+                    MatchLifecycle.LIVE ->
+                        Text("LIVE", color = LiveOrange, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            TeamScoreRow(
+                name = match.radiantName ?: stringResource(R.string.radiant),
+                logoUrl = match.radiantLogoUrl,
+                score = match.radiantScore ?: 0,
+                onClick = { match.radiantTeamId?.let(onOpenTeam) },
+            )
+            Spacer(Modifier.height(8.dp))
+            TeamScoreRow(
+                name = match.direName ?: stringResource(R.string.dire),
+                logoUrl = match.direLogoUrl,
+                score = match.direScore ?: 0,
+                onClick = { match.direTeamId?.let(onOpenTeam) },
             )
         }
     }

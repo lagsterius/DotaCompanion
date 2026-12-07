@@ -290,6 +290,8 @@ class CompositeTournamentRepository @Inject constructor(
     private val preferences: com.dotacompanion.domain.repository.PreferencesRepository,
     private val cache: ApiCacheStore,
 ) : TournamentRepository {
+    private val listedById = java.util.concurrent.ConcurrentHashMap<String, Tournament>()
+
     override fun isUsingLiquipedia(): Boolean = true
 
     override suspend fun getTournaments(status: TournamentStatus): Result<List<Tournament>> {
@@ -297,22 +299,32 @@ class CompositeTournamentRepository @Inject constructor(
         val cacheKey = "tournaments:v2:${status.name}:$lookback"
         cache.getFresh(cacheKey, CacheTtl.TOURNAMENTS_MS, ListSerializer(Tournament.serializer()))
             ?.takeIf { it.isNotEmpty() }
-            ?.let { return Result.success(it) }
+            ?.let {
+                rememberListed(it)
+                return Result.success(it)
+            }
 
         if (liquipedia.isAvailable()) {
             val lp = liquipedia.getTournaments(status, lookback)
             if (lp.isSuccess && lp.getOrNull().orEmpty().isNotEmpty()) {
-                lp.getOrNull()?.let { cache.put(cacheKey, it, ListSerializer(Tournament.serializer())) }
+                lp.getOrNull()?.let {
+                    rememberListed(it)
+                    cache.put(cacheKey, it, ListSerializer(Tournament.serializer()))
+                }
                 return lp
             }
         }
         val wiki = wikiList.getTournaments(status, lookback)
         if (wiki.isSuccess && wiki.getOrNull().orEmpty().isNotEmpty()) {
-            wiki.getOrNull()?.let { cache.put(cacheKey, it, ListSerializer(Tournament.serializer())) }
+            wiki.getOrNull()?.let {
+                rememberListed(it)
+                cache.put(cacheKey, it, ListSerializer(Tournament.serializer()))
+            }
             return wiki
         }
         return openDota.getLeaguesAsTournaments(status, lookback).onSuccess { list ->
             if (list.isNotEmpty()) {
+                rememberListed(list)
                 cache.put(cacheKey, list, ListSerializer(Tournament.serializer()))
             }
         }
@@ -321,39 +333,45 @@ class CompositeTournamentRepository @Inject constructor(
     override suspend fun getTournamentDetails(id: String): Result<TournamentDetails> {
         val pageId = id
             .replace("%2F", "/", ignoreCase = true)
+            .replace("._.", "/")
             .replace("::", "/")
             .replace('+', ' ')
             .trim()
-        val cacheKey = "tournament_detail:v4:$pageId"
+        val seed = findListed(pageId)
+        val cacheKey = "tournament_detail:v6:$pageId"
         val detailSer = TournamentDetails.serializer()
         runCatching {
             cache.getFresh(cacheKey, CacheTtl.TOURNAMENT_DETAIL_MS, detailSer)
-        }.getOrNull()?.let {
+        }.getOrNull()?.takeIf { hasUsefulDetails(it) }?.let {
             return Result.success(it)
         }
         if (liquipedia.isAvailable() && !pageId.all { it.isDigit() }) {
             val lp = liquipedia.getTournamentDetails(pageId)
-            if (lp.isSuccess) {
-                lp.getOrNull()?.let { cache.put(cacheKey, it, detailSer) }
-                return lp
+            val useful = lp.getOrNull()?.takeIf { hasUsefulDetails(it) }
+            if (useful != null) {
+                runCatching { cache.put(cacheKey, useful, detailSer) }
+                return Result.success(useful)
             }
+            // LPDB miss / sparse row → fall through to free wiki parse.
         }
         if (!pageId.all { it.isDigit() }) {
             return runCatching {
-                wikiEnricher.detailsForPage(pageId)
+                wikiEnricher.detailsForPage(pageId, seed)
             }.recoverCatching {
-                cache.getStale(cacheKey, detailSer)
+                cache.getStale(cacheKey, detailSer)?.takeIf { hasUsefulDetails(it) }
                     ?: TournamentDetails(
-                        tournament = Tournament(
+                        tournament = (seed ?: Tournament(
                             id = pageId,
                             name = pageId.replace('/', ' ').replace('_', ' '),
                             status = TournamentStatus.UNKNOWN,
                             liquipediaUrl = "https://liquipedia.net/dota2/${pageId.replace(' ', '_')}",
                             source = DataSource.LIQUIPEDIA,
-                        ),
+                        )).copy(source = DataSource.LIQUIPEDIA),
                     )
             }.onSuccess { details ->
-                runCatching { cache.put(cacheKey, details, detailSer) }
+                if (hasUsefulDetails(details)) {
+                    runCatching { cache.put(cacheKey, details, detailSer) }
+                }
             }
         }
         val od = openDota.getLeagueDetails(pageId)
@@ -362,6 +380,31 @@ class CompositeTournamentRepository @Inject constructor(
         }.recoverCatching { e ->
             cache.getStale(cacheKey, detailSer) ?: throw e
         }
+    }
+
+    private fun rememberListed(list: List<Tournament>) {
+        list.forEach { listedById[it.id] = it }
+    }
+
+    private fun findListed(pageId: String): Tournament? {
+        listedById[pageId]?.let { return it }
+        listedById[pageId.replace(' ', '_')]?.let { return it }
+        listedById[pageId.replace('_', ' ')]?.let { return it }
+        return listedById.entries.firstOrNull { (key, _) ->
+            key.replace('_', ' ').equals(pageId.replace('_', ' '), ignoreCase = true)
+        }?.value
+    }
+
+    private fun hasUsefulDetails(d: TournamentDetails): Boolean {
+        val t = d.tournament
+        return d.teams.isNotEmpty() ||
+            d.matches.isNotEmpty() ||
+            d.standings.isNotEmpty() ||
+            d.bracket.isNotEmpty() ||
+            !t.prizePool.isNullOrBlank() ||
+            !t.startDate.isNullOrBlank() ||
+            !t.tier.isNullOrBlank() ||
+            !t.format.isNullOrBlank()
     }
 }
 
@@ -555,6 +598,7 @@ class OpenDotaPlayerRepository @Inject constructor(
 @Singleton
 class OpenDotaMatchRepository @Inject constructor(
     private val api: OpenDotaApi,
+    private val tournamentRepository: TournamentRepository,
 ) : MatchRepository {
     override suspend fun getMatch(matchId: Long): Result<MatchDetails> = runCatchingApi {
         coroutineScope {
@@ -590,6 +634,46 @@ class OpenDotaMatchRepository @Inject constructor(
 
     override suspend fun getRecentProMatches(): Result<List<MatchSummary>> = runCatchingApi {
         api.getProMatches().map { it.toSummary() }
+    }
+
+    override suspend fun getSeriesMatches(seriesId: Long): Result<List<MatchSummary>> = runCatchingApi {
+        if (seriesId <= 0L) return@runCatchingApi emptyList()
+        api.getProMatches()
+            .filter { it.seriesId == seriesId }
+            .map { it.toSummary() }
+            .sortedBy { it.startTime ?: Long.MAX_VALUE }
+    }
+
+    override suspend fun getUpcomingProMatches(): Result<List<MatchSummary>> = runCatchingApi {
+        val nowSec = System.currentTimeMillis() / 1000
+        val horizonSec = 48 * 60 * 60L
+        val running = tournamentRepository.getTournaments(TournamentStatus.RUNNING)
+            .getOrDefault(emptyList())
+            .take(8)
+        val upcomingTournaments = tournamentRepository.getTournaments(TournamentStatus.UPCOMING)
+            .getOrDefault(emptyList())
+            .take(4)
+        val byId = LinkedHashMap<Long, MatchSummary>()
+        (running + upcomingTournaments).forEach { tournament ->
+            val details = tournamentRepository.getTournamentDetails(tournament.id).getOrNull()
+                ?: return@forEach
+            details.matches
+                .filter { it.lifecycle == MatchLifecycle.UPCOMING }
+                .filter { match ->
+                    val start = match.startTime ?: return@filter true
+                    start in nowSec..(nowSec + horizonSec)
+                }
+                .forEach { match ->
+                    val key = match.matchId.takeIf { it > 0 }
+                        ?: listOfNotNull(
+                            match.radiantName,
+                            match.direName,
+                            match.startTime,
+                        ).joinToString("|").hashCode().toLong()
+                    byId.putIfAbsent(key, match.copy(leagueName = match.leagueName ?: tournament.name))
+                }
+        }
+        byId.values.sortedBy { it.startTime ?: Long.MAX_VALUE }
     }
 
     override suspend fun getLiveGames(): Result<List<LiveGame>> =

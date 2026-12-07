@@ -20,6 +20,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import okhttp3.CacheControl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -47,24 +48,50 @@ class LiquipediaWikiEnricher @Inject constructor(
     }
 
     /** Load tournament details directly from a Liquipedia page title (no OpenDota). */
-    suspend fun detailsForPage(pageTitle: String): TournamentDetails = withContext(Dispatchers.IO) {
+    suspend fun detailsForPage(
+        pageTitle: String,
+        seed: Tournament? = null,
+    ): TournamentDetails = withContext(Dispatchers.IO) {
         val title = normalizePageTitle(pageTitle)
-        cache[title]?.let { return@withContext it }
-        val stub = Tournament(
+        cache[title]?.takeIf { isUseful(it) }?.let { return@withContext it }
+        val stub = (seed ?: Tournament(
             id = title,
             name = title.replace('/', ' ').replace('_', ' '),
             status = TournamentStatus.UNKNOWN,
             liquipediaUrl = "https://liquipedia.net/dota2/${title.replace(' ', '_')}",
             source = DataSource.LIQUIPEDIA,
+        )).copy(
+            id = title,
+            liquipediaUrl = seed?.liquipediaUrl
+                ?: "https://liquipedia.net/dota2/${title.replace(' ', '_')}",
+            source = DataSource.LIQUIPEDIA,
         )
         val wiki = fetchWikiOverlay(stub, knownPageTitle = title)
-        cache[title] = wiki
+        if (isUseful(wiki)) {
+            cache[title] = wiki
+        } else {
+            cache.remove(title)
+        }
         wiki
+    }
+
+    private fun isUseful(d: TournamentDetails): Boolean {
+        val t = d.tournament
+        return d.teams.isNotEmpty() ||
+            d.matches.isNotEmpty() ||
+            d.standings.isNotEmpty() ||
+            d.bracket.isNotEmpty() ||
+            !t.prizePool.isNullOrBlank() ||
+            !t.startDate.isNullOrBlank() ||
+            !t.tier.isNullOrBlank() ||
+            !t.format.isNullOrBlank()
     }
 
     private fun normalizePageTitle(raw: String): String =
         raw.trim()
             .replace("%2F", "/", ignoreCase = true)
+            .replace("._.", "/")
+            .replace("::", "/")
             .replace('+', ' ')
             .replace(Regex("""\s+"""), " ")
             .ifBlank { raw.trim() }
@@ -73,16 +100,28 @@ class LiquipediaWikiEnricher @Inject constructor(
         tournament: Tournament,
         knownPageTitle: String? = null,
     ): TournamentDetails {
-        val pageTitle = knownPageTitle
+        var pageTitle = knownPageTitle
             ?: findPageTitle(tournament)
             ?: tournament.liquipediaUrl
                 ?.substringAfter("/dota2/")
                 ?.substringBefore('?')
                 ?.let { Uri.decode(it) }
             ?: error("no wiki page")
-        val wikitext = parseWikitextWithFallback(pageTitle)
+        var wikitext = parseWikitextWithFallback(pageTitle)
         if (wikitext.isBlank()) {
-            // Still open the screen with metadata we already know.
+            // Listing titles can differ from canonical LP page (e.g. Season_26 → /26).
+            val searched = search(tournament.name.replace('_', ' '))
+                .firstOrNull { title ->
+                    !title.contains("/Qualifier", ignoreCase = true) &&
+                        !title.contains("Disambiguation", ignoreCase = true)
+                }
+            if (!searched.isNullOrBlank()) {
+                pageTitle = searched
+                wikitext = parseWikitextWithFallback(searched)
+            }
+        }
+        if (wikitext.isBlank()) {
+            // Still open the screen with metadata we already know (from the list card).
             return TournamentDetails(tournament = tournament.copy(source = DataSource.LIQUIPEDIA))
         }
         val info = parseInfobox(wikitext, "Infobox league")
@@ -271,6 +310,7 @@ class LiquipediaWikiEnricher @Inject constructor(
     }
 
     private fun search(query: String): List<String> {
+        if (query.isBlank()) return emptyList()
         val url = "https://liquipedia.net/dota2/api.php".toHttpUrl().newBuilder()
             .addQueryParameter("action", "query")
             .addQueryParameter("list", "search")
@@ -278,8 +318,11 @@ class LiquipediaWikiEnricher @Inject constructor(
             .addQueryParameter("srlimit", "5")
             .addQueryParameter("format", "json")
             .build()
-        val body = get(url.toString())
-        val parsed = json.decodeFromString(MwSearchResponse.serializer(), body)
+        val body = runCatching { get(url.toString()) }.getOrDefault("")
+        if (body.isBlank()) return emptyList()
+        val parsed = runCatching {
+            json.decodeFromString(MwSearchResponse.serializer(), body)
+        }.getOrNull() ?: return emptyList()
         return parsed.query?.search.orEmpty().mapNotNull { it.title }
     }
 
@@ -315,6 +358,7 @@ class LiquipediaWikiEnricher @Inject constructor(
     private fun get(url: String): String {
         val request = Request.Builder()
             .url(url)
+            .cacheControl(CacheControl.FORCE_NETWORK)
             .header(
                 "User-Agent",
                 "DotaCompanion/1.0 (personal; non-commercial; https://github.com/lagsterius/DotaCompanion)",
@@ -325,7 +369,10 @@ class LiquipediaWikiEnricher @Inject constructor(
             .build()
         client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) error("Liquipedia wiki HTTP ${response.code}")
-            return response.body?.string().orEmpty()
+            val body = response.body?.string().orEmpty()
+            // MediaWiki returns HTTP 200 with {"error":...} for missing pages.
+            if (body.contains("\"error\"") && !body.contains("\"parse\"")) return ""
+            return body
         }
     }
 

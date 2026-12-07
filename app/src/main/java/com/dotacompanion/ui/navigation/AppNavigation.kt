@@ -6,7 +6,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.EmojiEvents
-import androidx.compose.material.icons.filled.LiveTv
+import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.Newspaper
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
@@ -54,7 +54,7 @@ sealed class Dest(
     val icon: ImageVector? = null,
 ) {
     data object Tournaments : Dest("tournaments", R.string.nav_tournaments, Icons.Filled.EmojiEvents)
-    data object Live : Dest("live", R.string.nav_live, Icons.Filled.LiveTv)
+    data object Live : Dest("live", R.string.nav_live, Icons.Filled.SportsEsports)
     data object News : Dest("news", R.string.nav_news, Icons.Filled.Newspaper)
     data object Wiki : Dest("wiki", R.string.nav_wiki, Icons.AutoMirrored.Filled.MenuBook)
     data object Settings : Dest("settings", R.string.settings, Icons.Filled.Settings)

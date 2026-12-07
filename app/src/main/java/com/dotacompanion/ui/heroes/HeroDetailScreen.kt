@@ -158,7 +158,14 @@ fun HeroDetailScreen(
                             Text(hero.localizedName, color = DotaCream, style = MaterialTheme.typography.titleLarge)
                             MetaRow(stringResource(R.string.attributes), hero.primaryAttr ?: "—")
                             MetaRow("STR / AGI / INT", "${hero.baseStr} / ${hero.baseAgi} / ${hero.baseInt}")
-                            MetaRow(stringResource(R.string.win_rate), hero.winRate?.let { "%.1f%%".format(it * 100) } ?: "—")
+                            MetaRow(
+                                stringResource(R.string.win_rate_patch),
+                                (hero.patchWinRate ?: hero.winRate)?.let { "%.1f%%".format(it * 100) } ?: "—",
+                            )
+                            MetaRow(
+                                stringResource(R.string.win_rate_overall),
+                                (hero.overallWinRate ?: hero.winRate)?.let { "%.1f%%".format(it * 100) } ?: "—",
+                            )
                             Text(hero.roles.joinToString(", "), color = DotaMuted)
                         }
                     }

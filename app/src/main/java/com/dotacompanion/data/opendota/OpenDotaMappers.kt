@@ -109,6 +109,7 @@ fun LeagueMatchDto.toSummary(lifecycle: MatchLifecycle = MatchLifecycle.PAST): M
         duration = duration,
         startTime = startTime,
         leagueName = leagueName,
+        seriesId = seriesId?.takeIf { it > 0 },
         lifecycle = lifecycle,
     )
 }
@@ -130,6 +131,7 @@ fun ProMatchDto.toSummary(): MatchSummary {
         duration = duration,
         startTime = startTime,
         leagueName = leagueName,
+        seriesId = seriesId?.takeIf { it > 0 },
         lifecycle = MatchLifecycle.PAST,
     )
 }
@@ -188,23 +190,28 @@ fun MatchDto.toDetails(
         val fromPro = dto.accountId?.let { proNameByAccount[it] }
         dto.toMatchPlayer(officialNameOverride = fromPro)
     }
+    val series = seriesId?.takeIf { it > 0 }
     return MatchDetails(
         summary = MatchSummary(
             matchId = matchId ?: 0L,
             radiantName = radiant,
             direName = dire,
+            radiantTeamId = radiantId,
+            direTeamId = direId,
             radiantScore = radiantScore,
             direScore = direScore,
             radiantWin = radiantWin,
             duration = duration,
             startTime = startTime,
             leagueName = league?.name,
+            seriesId = series,
         ),
         radiantTeamId = radiantId,
         direTeamId = direId,
         radiantLogoUrl = teamLogoUrl(radiantId, null),
         direLogoUrl = teamLogoUrl(direId, null),
         leagueName = league?.name,
+        seriesId = series,
         radiantNetWorth = mappedPlayers.filter { it.isRadiant }.sumOf { it.netWorth ?: 0 },
         direNetWorth = mappedPlayers.filter { !it.isRadiant }.sumOf { it.netWorth ?: 0 },
         bans = picksBans.filter { it.isPick == false }.mapNotNull { it.heroId },
@@ -294,14 +301,14 @@ fun LiveGameDto.toDomain(
 )
 
 fun HeroStatsDto.toHero(): Hero {
-    val picks = (pick8 ?: 0) + (pick1 ?: 0)
-    val wins = (win8 ?: 0) + (win1 ?: 0)
+    val pubPicks = listOfNotNull(pick1, pick2, pick3, pick4, pick5, pick6, pick7, pick8).sum()
+    val pubWins = listOfNotNull(win1, win2, win3, win4, win5, win6, win7, win8).sum()
     val proPicks = proPick ?: 0
     val proWins = proWin ?: 0
-    val winRate = when {
+    val patchWinRate = if (pubPicks > 0) pubWins.toDouble() / pubPicks else null
+    val overallWinRate = when {
         proPicks > 0 -> proWins.toDouble() / proPicks
-        picks > 0 -> wins.toDouble() / picks
-        else -> null
+        else -> patchWinRate
     }
     return Hero(
         id = id ?: 0,
@@ -318,7 +325,9 @@ fun HeroStatsDto.toHero(): Hero {
         baseAgi = baseAgi,
         baseInt = baseInt,
         moveSpeed = moveSpeed,
-        winRate = winRate,
+        winRate = overallWinRate ?: patchWinRate,
+        patchWinRate = patchWinRate,
+        overallWinRate = overallWinRate,
     )
 }
 

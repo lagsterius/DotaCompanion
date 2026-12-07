@@ -61,6 +61,7 @@ import com.dotacompanion.R
 import com.dotacompanion.domain.model.Hero
 import com.dotacompanion.domain.model.MatchDetails
 import com.dotacompanion.domain.model.MatchPlayer
+import com.dotacompanion.domain.model.MatchSummary
 import com.dotacompanion.domain.repository.MatchRepository
 import com.dotacompanion.domain.repository.WikiRepository
 import com.dotacompanion.ui.components.EmptyBox
@@ -79,6 +80,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import androidx.compose.foundation.border
 
 private val CardBg = Color(0xFF1E1E22)
 private val AccentOrange = Color(0xFFFF6B00)
@@ -86,6 +88,8 @@ private val AccentOrange = Color(0xFFFF6B00)
 data class MatchUiState(
     val loading: Boolean = true,
     val details: MatchDetails? = null,
+    val seriesGames: List<MatchSummary> = emptyList(),
+    val selectedMatchId: Long = 0L,
     val heroesById: Map<Int, Hero> = emptyMap(),
     val error: Throwable? = null,
 )
@@ -96,24 +100,78 @@ class MatchDetailViewModel @Inject constructor(
     private val wikiRepository: WikiRepository,
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
-    private val matchId: Long = checkNotNull(savedStateHandle["id"])
-    private val _state = MutableStateFlow(MatchUiState())
+    private val initialMatchId: Long = checkNotNull(savedStateHandle["id"])
+    private val _state = MutableStateFlow(MatchUiState(selectedMatchId = initialMatchId))
     val state: StateFlow<MatchUiState> = _state.asStateFlow()
 
     init {
         refresh()
     }
 
+    fun selectSeriesGame(matchId: Long) {
+        if (matchId <= 0L || matchId == _state.value.selectedMatchId) return
+        loadMatch(matchId, keepSeries = true)
+    }
+
     fun refresh() {
+        loadMatch(_state.value.selectedMatchId.takeIf { it > 0 } ?: initialMatchId, keepSeries = false)
+    }
+
+    private fun loadMatch(matchId: Long, keepSeries: Boolean) {
         viewModelScope.launch {
-            _state.update { it.copy(loading = true, error = null) }
-            val heroes = wikiRepository.getHeroes().getOrDefault(emptyList()).associateBy { it.id }
+            _state.update {
+                it.copy(
+                    loading = true,
+                    error = null,
+                    selectedMatchId = matchId,
+                    seriesGames = if (keepSeries) it.seriesGames else emptyList(),
+                )
+            }
+            val heroes = _state.value.heroesById.ifEmpty {
+                wikiRepository.getHeroes().getOrDefault(emptyList()).associateBy { it.id }
+            }
             matchRepository.getMatch(matchId)
                 .onSuccess { d ->
-                    _state.update { it.copy(loading = false, details = d, heroesById = heroes) }
+                    val seriesId = d.seriesId
+                    val series = when {
+                        keepSeries && _state.value.seriesGames.isNotEmpty() -> _state.value.seriesGames
+                        seriesId != null && seriesId > 0 -> {
+                            val fromApi = matchRepository.getSeriesMatches(seriesId)
+                                .getOrDefault(emptyList())
+                            mergeSeriesGames(fromApi, d.summary)
+                        }
+                        else -> emptyList()
+                    }
+                    _state.update {
+                        it.copy(
+                            loading = false,
+                            details = d,
+                            seriesGames = series,
+                            heroesById = heroes,
+                        )
+                    }
                 }
                 .onFailure { e -> _state.update { it.copy(loading = false, error = e) } }
         }
+    }
+
+    private fun mergeSeriesGames(
+        fromApi: List<MatchSummary>,
+        current: MatchSummary,
+    ): List<MatchSummary> {
+        val byId = LinkedHashMap<Long, MatchSummary>()
+        fromApi.forEach { if (it.matchId > 0) byId[it.matchId] = it }
+        if (current.matchId > 0) {
+            byId[current.matchId] = byId[current.matchId]?.let { existing ->
+                existing.copy(
+                    radiantScore = current.radiantScore ?: existing.radiantScore,
+                    direScore = current.direScore ?: existing.direScore,
+                    radiantWin = current.radiantWin ?: existing.radiantWin,
+                    duration = current.duration ?: existing.duration,
+                )
+            } ?: current
+        }
+        return byId.values.sortedBy { it.startTime ?: Long.MAX_VALUE }
     }
 }
 
@@ -150,6 +208,15 @@ fun MatchDetailScreen(
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
+                    if (state.seriesGames.size > 1) {
+                        item {
+                            SeriesGamePicker(
+                                games = state.seriesGames,
+                                selectedMatchId = state.selectedMatchId,
+                                onSelect = viewModel::selectSeriesGame,
+                            )
+                        }
+                    }
                     item {
                         MatchScoreCard(
                             details = d,
@@ -202,6 +269,49 @@ fun MatchDetailScreen(
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SeriesGamePicker(
+    games: List<MatchSummary>,
+    selectedMatchId: Long,
+    onSelect: (Long) -> Unit,
+) {
+    Column(Modifier.fillMaxWidth()) {
+        Text(stringResource(R.string.series), color = DotaMuted, style = MaterialTheme.typography.labelLarge)
+        Spacer(Modifier.height(8.dp))
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            itemsIndexed(games) { index, game ->
+                val selected = game.matchId == selectedMatchId
+                val label = buildString {
+                    append(stringResource(R.string.series_game, index + 1))
+                    if (game.radiantWin != null) {
+                        append(" · ")
+                        append("${game.radiantScore ?: 0}:${game.direScore ?: 0}")
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (selected) AccentOrange.copy(alpha = 0.25f) else CardBg)
+                        .border(
+                            width = 1.dp,
+                            color = if (selected) AccentOrange else Color(0xFF3A3B44),
+                            shape = RoundedCornerShape(8.dp),
+                        )
+                        .clickable(enabled = game.matchId > 0) { onSelect(game.matchId) }
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                ) {
+                    Text(
+                        label,
+                        color = if (selected) DotaCream else DotaMuted,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        fontSize = 13.sp,
+                    )
                 }
             }
         }
