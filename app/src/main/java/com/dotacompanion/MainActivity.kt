@@ -12,7 +12,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.lifecycle.lifecycleScope
+import com.dotacompanion.data.IdleDataPrefetcher
 import com.dotacompanion.domain.repository.PreferencesRepository
 import com.dotacompanion.notifications.NotificationDeepLink
 import com.dotacompanion.ui.navigation.DotaAppNav
@@ -27,11 +31,22 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
 
     @Inject lateinit var preferencesRepository: PreferencesRepository
+    @Inject lateinit var idleDataPrefetcher: IdleDataPrefetcher
 
     private val notificationPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { /* no-op */ }
 
     private var pendingDeepLink by mutableStateOf<NotificationDeepLink?>(null)
+
+    private val processObserver = object : DefaultLifecycleObserver {
+        override fun onStart(owner: LifecycleOwner) {
+            idleDataPrefetcher.start(lifecycleScope)
+        }
+
+        override fun onStop(owner: LifecycleOwner) {
+            idleDataPrefetcher.stop()
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -39,6 +54,7 @@ class MainActivity : ComponentActivity() {
         requestNotificationPermissionIfNeeded()
         pendingDeepLink = NotificationDeepLink.fromIntent(intent)
         NotificationDeepLink.clearFromIntent(intent)
+        ProcessLifecycleOwner.get().lifecycle.addObserver(processObserver)
         lifecycleScope.launch {
             val tag = preferencesRepository.languageTag.first()
             if (tag != "system") {
@@ -53,6 +69,12 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    override fun onDestroy() {
+        ProcessLifecycleOwner.get().lifecycle.removeObserver(processObserver)
+        idleDataPrefetcher.stop()
+        super.onDestroy()
     }
 
     override fun onNewIntent(intent: Intent) {

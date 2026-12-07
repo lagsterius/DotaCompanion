@@ -328,7 +328,6 @@ fun MatchTeamScoreLine(
     ) {
         val logoModifier = Modifier
             .clip(RectangleShape)
-            .background(Color(0xFF1A1B20))
         if (!logoUrl.isNullOrBlank()) {
             ThumbAsyncImage(
                 model = logoUrl,

@@ -245,6 +245,8 @@ data class LiveGame(
     val direScore: Int,
     val radiantLead: Int?,
     val gameTime: Int?,
+    /** Epoch seconds when the series/map block started (wall-clock). */
+    val startedAt: Long? = null,
     val radiantTeamName: String?,
     val direTeamName: String?,
     val radiantTeamId: Long?,

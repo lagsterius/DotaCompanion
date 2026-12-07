@@ -95,6 +95,7 @@ data class MatchesUiState(
 @HiltViewModel
 class LiveViewModel @Inject constructor(
     private val matchRepository: MatchRepository,
+    private val idleDataPrefetcher: com.dotacompanion.data.IdleDataPrefetcher,
 ) : ViewModel() {
     private val _state = MutableStateFlow(MatchesUiState())
     val state: StateFlow<MatchesUiState> = _state.asStateFlow()
@@ -120,37 +121,42 @@ class LiveViewModel @Inject constructor(
         includePast: Boolean = true,
     ) {
         viewModelScope.launch {
-            if (!silent) _state.update { it.copy(loading = true, error = null) }
-            val now = System.currentTimeMillis()
-            val liveResult = matchRepository.getLiveGames()
-            val forceLists = !silent
-            val pastResult = if (includePast && (forceLists || now - lastPastAt > 60_000L)) {
-                matchRepository.getRecentProMatches().also {
-                    if (it.isSuccess) lastPastAt = now
+            idleDataPrefetcher.trackBusy(true)
+            try {
+                if (!silent) _state.update { it.copy(loading = true, error = null) }
+                val now = System.currentTimeMillis()
+                val liveResult = matchRepository.getLiveGames()
+                val forceLists = !silent
+                val pastResult = if (includePast && (forceLists || now - lastPastAt > 60_000L)) {
+                    matchRepository.getRecentProMatches().also {
+                        if (it.isSuccess) lastPastAt = now
+                    }
+                } else {
+                    Result.success(_state.value.past)
                 }
-            } else {
-                Result.success(_state.value.past)
-            }
-            val upcomingResult = if (includeUpcoming && (forceLists || now - lastUpcomingAt > 120_000L)) {
-                matchRepository.getUpcomingProMatches().also {
-                    if (it.isSuccess) lastUpcomingAt = now
+                val upcomingResult = if (includeUpcoming && (forceLists || now - lastUpcomingAt > 120_000L)) {
+                    matchRepository.getUpcomingProMatches().also {
+                        if (it.isSuccess) lastUpcomingAt = now
+                    }
+                } else {
+                    Result.success(_state.value.upcoming)
                 }
-            } else {
-                Result.success(_state.value.upcoming)
-            }
-            val live = liveResult.getOrDefault(_state.value.live)
-            val past = pastResult.getOrDefault(_state.value.past)
-            val upcoming = upcomingResult.getOrDefault(_state.value.upcoming)
-            val error = liveResult.exceptionOrNull()
-                ?: pastResult.exceptionOrNull()?.takeIf { live.isEmpty() && past.isEmpty() }
-            _state.update {
-                it.copy(
-                    loading = false,
-                    live = live,
-                    past = past,
-                    upcoming = upcoming,
-                    error = error,
-                )
+                val live = liveResult.getOrDefault(_state.value.live)
+                val past = pastResult.getOrDefault(_state.value.past)
+                val upcoming = upcomingResult.getOrDefault(_state.value.upcoming)
+                val error = liveResult.exceptionOrNull()
+                    ?: pastResult.exceptionOrNull()?.takeIf { live.isEmpty() && past.isEmpty() }
+                _state.update {
+                    it.copy(
+                        loading = false,
+                        live = live,
+                        past = past,
+                        upcoming = upcoming,
+                        error = error,
+                    )
+                }
+            } finally {
+                idleDataPrefetcher.trackBusy(false)
             }
         }
     }
@@ -353,20 +359,13 @@ private fun LiveMatchCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                Column(horizontalAlignment = Alignment.End) {
+                game.startedAt?.let { started ->
                     Text(
-                        text = "LIVE",
+                        text = formatWallClock(started),
                         color = LiveOrange,
                         fontWeight = FontWeight.Bold,
                         fontSize = 13.sp,
                     )
-                    game.gameTime?.takeIf { it > 0 }?.let { gt ->
-                        Text(
-                            text = formatGameClock(gt),
-                            color = DotaMuted,
-                            fontSize = 11.sp,
-                        )
-                    }
                 }
             }
 
@@ -471,10 +470,9 @@ private fun SummaryMatchCard(
     }
 }
 
-private fun formatGameClock(gameTimeSec: Int): String {
-    val m = gameTimeSec / 60
-    val s = gameTimeSec % 60
-    return "%d:%02d".format(m, s)
+private fun formatWallClock(epochSec: Long): String {
+    val fmt = SimpleDateFormat("dd MMM · HH:mm", Locale.getDefault())
+    return fmt.format(Date(epochSec * 1000))
 }
 
 @Composable
@@ -493,7 +491,6 @@ private fun TeamScoreRow(
         val logoModifier = Modifier
             .size(28.dp)
             .clip(RoundedCornerShape(4.dp))
-            .background(Color(0xFF1A1B20))
         if (!logoUrl.isNullOrBlank()) {
             ThumbAsyncImage(
                 model = logoUrl,

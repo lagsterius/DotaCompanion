@@ -53,7 +53,7 @@ class LiquipediaWikiEnricher @Inject constructor(
         seed: Tournament? = null,
     ): TournamentDetails = withContext(Dispatchers.IO) {
         val title = normalizePageTitle(pageTitle)
-        cache[title]?.takeIf { isUseful(it) }?.let { return@withContext it }
+        cache[title]?.takeIf { isRich(it) }?.let { return@withContext it }
         val stub = (seed ?: Tournament(
             id = title,
             name = title.replace('/', ' ').replace('_', ' '),
@@ -67,7 +67,7 @@ class LiquipediaWikiEnricher @Inject constructor(
             source = DataSource.LIQUIPEDIA,
         )
         val wiki = fetchWikiOverlay(stub, knownPageTitle = title)
-        if (isUseful(wiki)) {
+        if (isRich(wiki)) {
             cache[title] = wiki
         } else {
             cache.remove(title)
@@ -550,6 +550,11 @@ class LiquipediaWikiEnricher @Inject constructor(
 
     private fun parseMatchesFromHtml(html: String): List<MatchSummary> {
         val results = mutableListOf<MatchSummary>()
+        // Capture nearby matchlist title dates (e.g. "May 19-A") for upcoming timing.
+        val titleHits = Regex(
+            """brkts-matchlist-title[^>]*>.*?<b[^>]*>([^<]+)</b>""",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+        ).findAll(html).map { it.range.first to it.groupValues[1].trim() }.toList()
         val marker = "brkts-matchlist-match"
         var from = 0
         while (true) {
@@ -560,7 +565,7 @@ class LiquipediaWikiEnricher @Inject constructor(
             val opponents = Regex("""brkts-matchlist-opponent[^>]*aria-label="([^"]+)"""")
                 .findAll(block)
                 .map { it.groupValues[1].trim() }
-                .filter { it.isNotBlank() }
+                .filter { it.isNotBlank() && !it.equals("TBD", true) }
                 .distinct()
                 .toList()
             if (opponents.size < 2) continue
@@ -573,6 +578,8 @@ class LiquipediaWikiEnricher @Inject constructor(
             val score2 = scores.getOrNull(1)
             val finished = score1 != null && score2 != null && (score1 > 0 || score2 > 0)
             val lifecycle = if (finished) MatchLifecycle.PAST else MatchLifecycle.UPCOMING
+            val nearestTitle = titleHits.lastOrNull { it.first < start }?.second
+            val startTime = nearestTitle?.let { parseLooseMatchlistTitle(it) }
             results += MatchSummary(
                 matchId = 0L,
                 radiantName = team1,
@@ -580,15 +587,24 @@ class LiquipediaWikiEnricher @Inject constructor(
                 radiantScore = score1,
                 direScore = score2,
                 radiantWin = when {
-                    score1 == null || score2 == null -> null
-                    score1 > score2 -> true
+                    !finished -> null
+                    score1!! > score2!! -> true
                     score2 > score1 -> false
                     else -> null
                 },
+                startTime = startTime,
                 lifecycle = lifecycle,
             )
         }
         return results
+    }
+
+    private fun parseLooseMatchlistTitle(title: String): Long? {
+        // "May 19-A", "June 2", "2026-05-19"
+        val cleaned = title.replace(Regex("""[-–].*$"""), "").trim()
+        val year = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
+        return parseLooseDateToEpoch(cleaned)
+            ?: parseLooseDateToEpoch("$cleaned, $year")
     }
 
     private fun parseBracketRoundsFromHtml(html: String): List<BracketRound> {
