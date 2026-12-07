@@ -297,7 +297,8 @@ class CompositeTournamentRepository @Inject constructor(
     override suspend fun getTournaments(status: TournamentStatus): Result<List<Tournament>> {
         val lookback = preferences.pastTournamentsDays.first()
         val cacheKey = "tournaments:v2:${status.name}:$lookback"
-        cache.getFresh(cacheKey, CacheTtl.TOURNAMENTS_MS, ListSerializer(Tournament.serializer()))
+        val listTtl = if (status == TournamentStatus.PAST) CacheTtl.IMMUTABLE_MS else CacheTtl.TOURNAMENTS_MS
+        cache.getFresh(cacheKey, listTtl, ListSerializer(Tournament.serializer()))
             ?.takeIf { it.isNotEmpty() }
             ?.let {
                 rememberListed(it)
@@ -338,11 +339,18 @@ class CompositeTournamentRepository @Inject constructor(
             .replace('+', ' ')
             .trim()
         val seed = findListed(pageId)
-        val cacheKey = "tournament_detail:v6:$pageId"
+        val cacheKey = "tournament_detail:v7:$pageId"
         val detailSer = TournamentDetails.serializer()
+        // Past/rich details stay forever; live/upcoming refresh on short TTL.
         runCatching {
-            cache.getFresh(cacheKey, CacheTtl.TOURNAMENT_DETAIL_MS, detailSer)
-        }.getOrNull()?.takeIf { hasUsefulDetails(it) }?.let {
+            val stale = cache.getStale(cacheKey, detailSer)
+            when {
+                stale == null -> null
+                isPastTournament(stale) && hasRichDetails(stale) -> stale
+                else -> cache.getFresh(cacheKey, CacheTtl.TOURNAMENT_DETAIL_MS, detailSer)
+                    ?.takeIf { hasUsefulDetails(it) }
+            }
+        }.getOrNull()?.let {
             return Result.success(it)
         }
         if (liquipedia.isAvailable() && !pageId.all { it.isDigit() }) {
@@ -369,7 +377,7 @@ class CompositeTournamentRepository @Inject constructor(
                         )).copy(source = DataSource.LIQUIPEDIA),
                     )
             }.onSuccess { details ->
-                if (hasUsefulDetails(details)) {
+                if (hasRichDetails(details) || hasUsefulDetails(details)) {
                     runCatching { cache.put(cacheKey, details, detailSer) }
                 }
             }
@@ -397,15 +405,23 @@ class CompositeTournamentRepository @Inject constructor(
 
     private fun hasUsefulDetails(d: TournamentDetails): Boolean {
         val t = d.tournament
-        return d.teams.isNotEmpty() ||
-            d.matches.isNotEmpty() ||
-            d.standings.isNotEmpty() ||
-            d.bracket.isNotEmpty() ||
+        return hasRichDetails(d) ||
+            !t.description.isNullOrBlank() ||
             !t.prizePool.isNullOrBlank() ||
             !t.startDate.isNullOrBlank() ||
             !t.tier.isNullOrBlank() ||
             !t.format.isNullOrBlank()
     }
+
+    private fun hasRichDetails(d: TournamentDetails): Boolean =
+        d.teams.isNotEmpty() ||
+            d.matches.isNotEmpty() ||
+            d.standings.isNotEmpty() ||
+            d.bracket.isNotEmpty()
+
+    private fun isPastTournament(d: TournamentDetails): Boolean =
+        d.tournament.status == TournamentStatus.PAST ||
+            d.matches.isNotEmpty() && d.matches.all { it.lifecycle == MatchLifecycle.PAST }
 }
 
 @Singleton
@@ -599,8 +615,13 @@ class OpenDotaPlayerRepository @Inject constructor(
 class OpenDotaMatchRepository @Inject constructor(
     private val api: OpenDotaApi,
     private val tournamentRepository: TournamentRepository,
+    private val cache: ApiCacheStore,
 ) : MatchRepository {
     override suspend fun getMatch(matchId: Long): Result<MatchDetails> = runCatchingApi {
+        val key = "match_detail:v1:$matchId"
+        val ser = MatchDetails.serializer()
+        cache.getImmutable(key, ser)?.let { return@runCatchingApi it }
+        cache.getFresh(key, CacheTtl.MATCH_DETAIL_MS, ser)?.let { return@runCatchingApi it }
         coroutineScope {
             val matchDeferred = async { api.getMatch(matchId) }
             val proNamesDeferred = async {
@@ -628,12 +649,22 @@ class OpenDotaMatchRepository @Inject constructor(
             details.copy(
                 radiantLogoUrl = radiantLogo.await() ?: details.radiantLogoUrl,
                 direLogoUrl = direLogo.await() ?: details.direLogoUrl,
-            )
+            ).also { finished ->
+                // Finished games never change — keep forever.
+                if (finished.summary.radiantWin != null) {
+                    cache.put(key, finished, ser)
+                }
+            }
         }
     }
 
     override suspend fun getRecentProMatches(): Result<List<MatchSummary>> = runCatchingApi {
-        api.getProMatches().map { it.toSummary() }
+        val key = "pro_matches:v1"
+        val ser = ListSerializer(MatchSummary.serializer())
+        cache.getFresh(key, CacheTtl.PRO_MATCHES_MS, ser)?.let { return@runCatchingApi collapseToSeries(it) }
+        val fresh = api.getProMatches().map { it.toSummary() }
+        cache.put(key, fresh, ser)
+        collapseToSeries(fresh)
     }
 
     override suspend fun getSeriesMatches(seriesId: Long): Result<List<MatchSummary>> = runCatchingApi {
@@ -646,34 +677,71 @@ class OpenDotaMatchRepository @Inject constructor(
 
     override suspend fun getUpcomingProMatches(): Result<List<MatchSummary>> = runCatchingApi {
         val nowSec = System.currentTimeMillis() / 1000
-        val horizonSec = 48 * 60 * 60L
+        val horizonSec = 7L * 24 * 60 * 60
         val running = tournamentRepository.getTournaments(TournamentStatus.RUNNING)
             .getOrDefault(emptyList())
-            .take(8)
+            .take(10)
         val upcomingTournaments = tournamentRepository.getTournaments(TournamentStatus.UPCOMING)
             .getOrDefault(emptyList())
-            .take(4)
-        val byId = LinkedHashMap<Long, MatchSummary>()
+            .take(6)
+        val byId = LinkedHashMap<String, MatchSummary>()
         (running + upcomingTournaments).forEach { tournament ->
             val details = tournamentRepository.getTournamentDetails(tournament.id).getOrNull()
                 ?: return@forEach
             details.matches
                 .filter { it.lifecycle == MatchLifecycle.UPCOMING }
                 .filter { match ->
-                    val start = match.startTime ?: return@filter true
-                    start in nowSec..(nowSec + horizonSec)
+                    val start = match.startTime
+                    start == null || start in (nowSec - 3600)..(nowSec + horizonSec)
                 }
                 .forEach { match ->
-                    val key = match.matchId.takeIf { it > 0 }
-                        ?: listOfNotNull(
-                            match.radiantName,
-                            match.direName,
-                            match.startTime,
-                        ).joinToString("|").hashCode().toLong()
-                    byId.putIfAbsent(key, match.copy(leagueName = match.leagueName ?: tournament.name))
+                    val key = listOfNotNull(
+                        match.matchId.takeIf { it > 0 }?.toString(),
+                        match.radiantName,
+                        match.direName,
+                        match.startTime?.toString(),
+                    ).joinToString("|")
+                    byId.putIfAbsent(
+                        key,
+                        match.copy(leagueName = match.leagueName ?: tournament.name),
+                    )
                 }
         }
         byId.values.sortedBy { it.startTime ?: Long.MAX_VALUE }
+    }
+
+    private fun collapseToSeries(matches: List<MatchSummary>): List<MatchSummary> {
+        val grouped = linkedMapOf<Long, MutableList<MatchSummary>>()
+        val singles = mutableListOf<MatchSummary>()
+        matches.forEach { m ->
+            val sid = m.seriesId
+            if (sid != null && sid > 0) grouped.getOrPut(sid) { mutableListOf() }.add(m)
+            else singles += m
+        }
+        val seriesRows = grouped.map { (sid, games) ->
+            val ordered = games.sortedBy { it.startTime ?: 0L }
+            val anchor = ordered.last()
+            val radiantId = anchor.radiantTeamId
+            var a = 0
+            var b = 0
+            ordered.forEach { g ->
+                val radiantIsA = radiantId == null || g.radiantTeamId == radiantId
+                when {
+                    g.radiantWin == true && radiantIsA -> a++
+                    g.radiantWin == true && !radiantIsA -> b++
+                    g.radiantWin == false && radiantIsA -> b++
+                    g.radiantWin == false && !radiantIsA -> a++
+                }
+            }
+            anchor.copy(
+                seriesId = sid,
+                seriesRadiantWins = a,
+                seriesDireWins = b,
+                radiantScore = a,
+                direScore = b,
+            )
+        }
+        return (seriesRows + singles).sortedByDescending { it.startTime ?: 0L }
     }
 
     override suspend fun getLiveGames(): Result<List<LiveGame>> =

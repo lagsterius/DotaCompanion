@@ -37,10 +37,17 @@ interface ApiCacheDao {
 object CacheTtl {
     const val TOURNAMENTS_MS = 30L * 60_000
     const val TOURNAMENT_DETAIL_MS = 15L * 60_000
+    /** Finished / immutable payloads — keep indefinitely (prune skips these keys). */
+    const val IMMUTABLE_MS = 3650L * 24 * 60 * 60_000
     const val LIVE_MS = 90_000L
     const val NEWS_MS = 20L * 60_000
-    const val HEROES_MS = 24L * 60 * 60_000
+    const val HEROES_MS = 7L * 24 * 60 * 60_000
+    const val ITEMS_MS = 7L * 24 * 60 * 60_000
+    const val PATCHES_MS = 7L * 24 * 60 * 60_000
+    const val LEADERBOARD_MS = 6L * 60 * 60_000
+    const val PRO_MATCHES_MS = 30L * 60_000
     const val PRO_PLAYERS_MS = 6L * 60 * 60_000
+    const val MATCH_DETAIL_MS = 15L * 60_000
 }
 
 @Singleton
@@ -88,9 +95,13 @@ class ApiCacheStore @Inject constructor(
         }
     }
 
-    suspend fun prune(maxAgeMs: Long = 7L * 24 * 60 * 60_000) {
+    suspend fun prune(maxAgeMs: Long = 90L * 24 * 60 * 60_000) {
+        // Keep immutable/past payloads longer; only drop very old ephemeral rows.
         dao.clearOlderThan(System.currentTimeMillis() - maxAgeMs)
     }
+
+    /** Never-expiring read for past/immutable data (falls back to any stored row). */
+    suspend fun <T> getImmutable(key: String, serializer: KSerializer<T>): T? = getStale(key, serializer)
 }
 
 fun <T> listSerializer(item: KSerializer<T>): KSerializer<List<T>> = ListSerializer(item)

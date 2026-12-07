@@ -213,13 +213,3 @@ class LiquipediaWikiTournamentList @Inject constructor(
             .trim()
 }
 
-@Serializable
-private data class MwHtmlParseResponse(val parse: MwHtmlParse? = null)
-
-@Serializable
-private data class MwHtmlParse(val text: MwHtmlText? = null)
-
-@Serializable
-private data class MwHtmlText(
-    @SerialName("*") val html: String? = null,
-)

@@ -1,6 +1,8 @@
 package com.dotacompanion.data.news
 
 import com.dotacompanion.BuildConfig
+import com.dotacompanion.data.local.ApiCacheStore
+import com.dotacompanion.data.local.CacheTtl
 import com.dotacompanion.data.opendota.runCatchingApi
 import com.dotacompanion.domain.model.NewsArticle
 import com.dotacompanion.domain.model.NewsSource
@@ -16,6 +18,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -26,10 +29,15 @@ import org.xmlpull.v1.XmlPullParserFactory
 class NewsRepositoryImpl @Inject constructor(
     private val client: OkHttpClient,
     private val json: Json,
+    private val cache: ApiCacheStore,
 ) : NewsRepository {
 
     override suspend fun getNews(enabledSources: Set<NewsSource>): Result<List<NewsArticle>> =
         runCatchingApi {
+            val key = "news:v2:${enabledSources.map { it.id }.sorted().joinToString(",")}"
+            val ser = ListSerializer(NewsArticle.serializer())
+            cache.getFresh(key, CacheTtl.NEWS_MS, ser)?.let { return@runCatchingApi it }
+            val stale = cache.getStale(key, ser)
             coroutineScope {
                 enabledSources.map { source ->
                     async {
@@ -39,6 +47,8 @@ class NewsRepositoryImpl @Inject constructor(
                     .flatten()
                     .distinctBy { it.url.lowercase() }
                     .sortedByDescending { it.publishedAt }
+                    .ifEmpty { stale.orEmpty() }
+                    .also { if (it.isNotEmpty()) cache.put(key, it, ser) }
             }
         }
 

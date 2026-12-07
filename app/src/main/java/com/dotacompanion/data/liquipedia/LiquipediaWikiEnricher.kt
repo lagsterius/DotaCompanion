@@ -81,11 +81,19 @@ class LiquipediaWikiEnricher @Inject constructor(
             d.matches.isNotEmpty() ||
             d.standings.isNotEmpty() ||
             d.bracket.isNotEmpty() ||
+            !t.description.isNullOrBlank() ||
             !t.prizePool.isNullOrBlank() ||
             !t.startDate.isNullOrBlank() ||
             !t.tier.isNullOrBlank() ||
             !t.format.isNullOrBlank()
     }
+
+    /** Prefer caching only when we have schedule/roster content, not meta alone. */
+    fun isRich(d: TournamentDetails): Boolean =
+        d.teams.isNotEmpty() ||
+            d.matches.isNotEmpty() ||
+            d.standings.isNotEmpty() ||
+            d.bracket.isNotEmpty()
 
     private fun normalizePageTitle(raw: String): String =
         raw.trim()
@@ -131,6 +139,7 @@ class LiquipediaWikiEnricher @Inject constructor(
             ?: info["prizepool"]
         val tier = info["liquipediatier"]?.let { "Tier $it" } ?: info["liquipediatiertype"]
         val status = deriveStatus(info["sdate"], info["edate"], tournament.status)
+        val description = extractEventDescription(wikitext) ?: tournament.description
         val enrichedTournament = tournament.copy(
             name = info["name"]?.takeIf { it.isNotBlank() } ?: tournament.name,
             status = status,
@@ -143,23 +152,64 @@ class LiquipediaWikiEnricher @Inject constructor(
             format = cleanWikiLinks(info["format"])?.replace("<br>", " · ")
                 ?: tournament.format,
             series = info["series"] ?: tournament.series,
+            description = description,
             liquipediaUrl = "https://liquipedia.net/dota2/${pageTitle.replace(' ', '_')}",
             source = DataSource.LIQUIPEDIA,
         )
 
-        val teams = runCatching { parseParticipants(wikitext) }.getOrDefault(emptyList())
-        val scheduled = runCatching { parseMatches(wikitext) }.getOrDefault(emptyList())
-        val bracket = runCatching {
-            parseBracketRounds(wikitext).ifEmpty {
-                com.dotacompanion.data.opendota.BracketBuilder.fromMatchSummaries(scheduled)
+        var teams = runCatching { parseParticipants(wikitext) }.getOrDefault(emptyList())
+        var scheduled = runCatching { parseMatches(wikitext) }.getOrDefault(emptyList())
+        var bracket = runCatching { parseBracketRounds(wikitext) }.getOrDefault(emptyList())
+
+        // Modern LP pages leave {{Match}} empty in wikitext; results live in rendered HTML / subpages.
+        if (scheduled.isEmpty() || bracket.isEmpty() || teams.isEmpty()) {
+            val htmlPages = linkedSetOf(pageTitle).apply {
+                addAll(findContentSubpages(pageTitle).take(4))
             }
-        }.getOrDefault(emptyList())
+            htmlPages.forEach { sub ->
+                val html = runCatching { parseHtml(sub) }.getOrDefault("")
+                if (html.isBlank()) return@forEach
+                if (teams.isEmpty()) {
+                    teams = parseParticipantsFromHtml(html).ifEmpty { teams }
+                }
+                val fromHtml = parseMatchesFromHtml(html)
+                if (fromHtml.isNotEmpty()) {
+                    scheduled = (scheduled + fromHtml)
+                        .distinctBy { "${it.radiantName}|${it.direName}|${it.startTime}|${it.radiantScore}|${it.direScore}" }
+                }
+                if (bracket.isEmpty()) {
+                    bracket = parseBracketRoundsFromHtml(html)
+                }
+            }
+        }
+
+        if (bracket.isEmpty()) {
+            bracket = com.dotacompanion.data.opendota.BracketBuilder.fromMatchSummaries(scheduled)
+        }
         val standings = runCatching { buildStandingsFromMatches(scheduled) }.getOrDefault(emptyList())
+            .ifEmpty { parsePrizePoolStandings(wikitext) }
 
         return TournamentDetails(
             tournament = enrichedTournament,
-            teams = teams,
-            matches = scheduled,
+            teams = teams.ifEmpty {
+                scheduled.flatMap { listOfNotNull(it.radiantName, it.direName) }
+                    .distinct()
+                    .map { name ->
+                        TeamSummary(
+                            id = name.lowercase(Locale.US).hashCode().toLong() and 0x7fffffff,
+                            name = name,
+                        )
+                    }
+            },
+            matches = scheduled.sortedWith(
+                compareBy<MatchSummary> {
+                    when (it.lifecycle) {
+                        MatchLifecycle.LIVE -> 0
+                        MatchLifecycle.UPCOMING -> 1
+                        MatchLifecycle.PAST -> 2
+                    }
+                }.thenByDescending { it.startTime ?: 0L },
+            ),
             standings = standings,
             bracket = bracket,
             bracketNote = info["type"],
@@ -410,15 +460,166 @@ class LiquipediaWikiEnricher @Inject constructor(
 
     private fun parseParticipants(wikitext: String): List<TeamSummary> {
         val section = section(wikitext, "Participants") ?: wikitext
-        return Regex("""\{\{\s*Opponent\|([^\n|{]+?)(?:\||}})""")
+        // Modern LP: {{Opponent|PARIVISION\n|players=...}} — name ends at newline or |
+        return Regex("""\{\{\s*Opponent\|([^\n|{]+)""", RegexOption.IGNORE_CASE)
             .findAll(section)
             .mapNotNull { m ->
                 val name = cleanWikiLinks(m.groupValues[1].trim())?.takeIf { it.isNotBlank() }
                     ?: return@mapNotNull null
+                if (name.equals("TBD", true) || name.startsWith("{{")) return@mapNotNull null
                 TeamSummary(id = name.lowercase(Locale.US).hashCode().toLong() and 0x7fffffff, name = name)
             }
             .distinctBy { it.name.lowercase(Locale.US) }
             .toList()
+    }
+
+    private fun extractEventDescription(wikitext: String): String? {
+        val raw = section(wikitext, "Event") ?: return null
+        return cleanWikiLinks(
+            raw.lineSequence()
+                .map { it.trim() }
+                .filter { it.isNotBlank() && !it.startsWith("{{") && !it.startsWith("|") }
+                .take(4)
+                .joinToString(" "),
+        )?.take(600)?.takeIf { it.length > 40 }
+    }
+
+    private fun findContentSubpages(pageTitle: String): List<String> {
+        val prefix = pageTitle.trim().trimEnd('/')
+        val url = "https://liquipedia.net/dota2/api.php".toHttpUrl().newBuilder()
+            .addQueryParameter("action", "query")
+            .addQueryParameter("list", "prefixsearch")
+            .addQueryParameter("pssearch", "$prefix/")
+            .addQueryParameter("pslimit", "30")
+            .addQueryParameter("format", "json")
+            .build()
+        val body = runCatching { get(url.toString()) }.getOrDefault("")
+        if (body.isBlank()) return emptyList()
+        val titles = runCatching {
+            json.decodeFromString(MwPrefixSearchResponse.serializer(), body)
+                .query?.prefixsearch.orEmpty().mapNotNull { it.title }
+        }.getOrDefault(emptyList())
+        return titles.filter { title ->
+            val lower = title.lowercase(Locale.US)
+            !lower.contains("qualifier") &&
+                !lower.contains("statistics") &&
+                !lower.contains("transfers") &&
+                (
+                    lower.contains("group") ||
+                        lower.contains("playoff") ||
+                        lower.contains("main event") ||
+                        lower.contains("final") ||
+                        lower.endsWith("/results")
+                    )
+        }.sortedBy { title ->
+            when {
+                title.contains("Playoff", true) || title.contains("Main Event", true) -> 0
+                title.contains("Group Stage 2", true) -> 1
+                title.contains("Group Stage 1", true) -> 2
+                else -> 3
+            }
+        }
+    }
+
+    private fun parseHtml(pageTitle: String): String {
+        val url = "https://liquipedia.net/dota2/api.php".toHttpUrl().newBuilder()
+            .addQueryParameter("action", "parse")
+            .addQueryParameter("page", pageTitle)
+            .addQueryParameter("prop", "text")
+            .addQueryParameter("format", "json")
+            .addQueryParameter("redirects", "1")
+            .build()
+        val body = get(url.toString())
+        if (body.isBlank()) return ""
+        return runCatching {
+            json.decodeFromString(MwHtmlParseResponse.serializer(), body).parse?.text?.html.orEmpty()
+        }.getOrDefault("")
+    }
+
+    private fun parseParticipantsFromHtml(html: String): List<TeamSummary> =
+        Regex("""class="[^"]*team-template-text[^"]*"[^>]*>([^<]+)""")
+            .findAll(html)
+            .mapNotNull { cleanWikiLinks(it.groupValues[1].trim()) }
+            .filter { it.length in 2..40 && !it.equals("TBD", true) }
+            .distinctBy { it.lowercase(Locale.US) }
+            .take(32)
+            .map { name ->
+                TeamSummary(id = name.lowercase(Locale.US).hashCode().toLong() and 0x7fffffff, name = name)
+            }
+            .toList()
+
+    private fun parseMatchesFromHtml(html: String): List<MatchSummary> {
+        val results = mutableListOf<MatchSummary>()
+        val marker = "brkts-matchlist-match"
+        var from = 0
+        while (true) {
+            val start = html.indexOf(marker, from)
+            if (start < 0) break
+            val block = html.substring(start, (start + 2200).coerceAtMost(html.length))
+            from = start + marker.length
+            val opponents = Regex("""brkts-matchlist-opponent[^>]*aria-label="([^"]+)"""")
+                .findAll(block)
+                .map { it.groupValues[1].trim() }
+                .filter { it.isNotBlank() }
+                .distinct()
+                .toList()
+            if (opponents.size < 2) continue
+            val scores = Regex(
+                """brkts-matchlist-score[^>]*>\s*<div class="brkts-matchlist-cell-content">(\d+)</div>""",
+            ).findAll(block).mapNotNull { it.groupValues[1].toIntOrNull() }.toList()
+            val team1 = opponents[0]
+            val team2 = opponents[1]
+            val score1 = scores.getOrNull(0)
+            val score2 = scores.getOrNull(1)
+            val finished = score1 != null && score2 != null && (score1 > 0 || score2 > 0)
+            val lifecycle = if (finished) MatchLifecycle.PAST else MatchLifecycle.UPCOMING
+            results += MatchSummary(
+                matchId = 0L,
+                radiantName = team1,
+                direName = team2,
+                radiantScore = score1,
+                direScore = score2,
+                radiantWin = when {
+                    score1 == null || score2 == null -> null
+                    score1 > score2 -> true
+                    score2 > score1 -> false
+                    else -> null
+                },
+                lifecycle = lifecycle,
+            )
+        }
+        return results
+    }
+
+    private fun parseBracketRoundsFromHtml(html: String): List<BracketRound> {
+        // Reuse matchlist rows as a flat playoff board when classic R#M# wikitext is empty.
+        val matches = parseMatchesFromHtml(html)
+            .filter { it.lifecycle == MatchLifecycle.PAST || (it.radiantScore != null && it.direScore != null) }
+            .takeLast(16)
+        if (matches.size < 2) return emptyList()
+        return com.dotacompanion.data.opendota.BracketBuilder.fromMatchSummaries(matches)
+    }
+
+    private fun parsePrizePoolStandings(wikitext: String): List<StandingRow> {
+        val rows = mutableListOf<StandingRow>()
+        Regex(
+            """\{\{\s*Slot[^|]*\|place=([^\n|]+)\|[^|]*\|[^|]*\|[^|]*\|participant=([^\n|]+)""",
+            RegexOption.IGNORE_CASE,
+        ).findAll(wikitext).forEach { m ->
+            val place = m.groupValues[1].trim()
+            val team = cleanWikiLinks(m.groupValues[2].trim()) ?: return@forEach
+            rows += StandingRow(place = place, teamName = team)
+        }
+        if (rows.isNotEmpty()) return rows.distinctBy { it.teamName.lowercase(Locale.US) }
+        Regex(
+            """\|\s*place\s*=\s*([^\n|]+).*?\|\s*participant\s*=\s*([^\n|]+)""",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+        ).findAll(wikitext).take(24).forEach { m ->
+            val place = m.groupValues[1].trim()
+            val team = cleanWikiLinks(m.groupValues[2].trim()) ?: return@forEach
+            rows += StandingRow(place = place, teamName = team)
+        }
+        return rows.distinctBy { it.teamName.lowercase(Locale.US) }
     }
 
     private fun parseBracketRounds(wikitext: String): List<BracketRound> {
@@ -655,3 +856,12 @@ private data class MwParse(val wikitext: MwWikitext? = null)
 private data class MwWikitext(
     @kotlinx.serialization.SerialName("*") val text: String? = null,
 )
+
+@Serializable
+private data class MwPrefixSearchResponse(val query: MwPrefixSearchQuery? = null)
+
+@Serializable
+private data class MwPrefixSearchQuery(val prefixsearch: List<MwPrefixHit> = emptyList())
+
+@Serializable
+private data class MwPrefixHit(val title: String? = null)

@@ -23,8 +23,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.Icon
-import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
 import androidx.compose.material3.TabRowDefaults
 import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.material3.Text
@@ -82,7 +82,7 @@ private val LiveCardBg = Color(0xFF2E2F36)
 private val LiveCardSide = Color(0xFF3A3B44)
 private val LiveOrange = Color(0xFFFF8A3D)
 
-enum class MatchesTab { LIVE, UPCOMING, PAST }
+enum class MatchesTab { PAST, LIVE, UPCOMING }
 
 data class MatchesUiState(
     val loading: Boolean = true,
@@ -163,21 +163,21 @@ fun LiveScreen(
     viewModel: LiveViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    var tab by rememberSaveable { mutableIntStateOf(0) }
-    var visualTab by rememberSaveable { mutableIntStateOf(0) }
-    var pullRefreshing by remember { mutableStateOf(false) }
     val tabs = MatchesTab.entries
+    val defaultLiveIndex = MatchesTab.LIVE.ordinal
+    var tab by rememberSaveable { mutableIntStateOf(defaultLiveIndex) }
+    var visualTab by rememberSaveable { mutableIntStateOf(defaultLiveIndex) }
+    var pullRefreshing by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { viewModel.refresh() }
     LaunchedEffect(state.loading) {
         if (!state.loading) pullRefreshing = false
     }
 
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
-        ScrollableTabRow(
+        TabRow(
             selectedTabIndex = visualTab.coerceIn(0, tabs.lastIndex),
             containerColor = Color.Transparent,
             contentColor = DotaGold,
-            edgePadding = 12.dp,
             indicator = { positions ->
                 val i = visualTab.coerceIn(0, positions.lastIndex)
                 if (i in positions.indices) {
@@ -196,6 +196,7 @@ fun LiveScreen(
                         visualTab = i
                         tab = i
                     },
+                    modifier = Modifier.weight(1f),
                     text = {
                         Text(
                             stringResource(
@@ -233,6 +234,11 @@ fun LiveScreen(
                     modifier = Modifier.fillMaxSize(),
                 ) { page ->
                     when (tabs[page]) {
+                        MatchesTab.PAST -> SummaryMatchesList(
+                            matches = state.past,
+                            onOpenMatch = onOpenMatch,
+                            onOpenTeam = onOpenTeam,
+                        )
                         MatchesTab.LIVE -> LiveGamesList(
                             games = state.live,
                             onOpenMatch = onOpenMatch,
@@ -240,11 +246,6 @@ fun LiveScreen(
                         )
                         MatchesTab.UPCOMING -> SummaryMatchesList(
                             matches = state.upcoming,
-                            onOpenMatch = onOpenMatch,
-                            onOpenTeam = onOpenTeam,
-                        )
-                        MatchesTab.PAST -> SummaryMatchesList(
-                            matches = state.past,
                             onOpenMatch = onOpenMatch,
                             onOpenTeam = onOpenTeam,
                         )
@@ -352,12 +353,21 @@ private fun LiveMatchCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                Text(
-                    text = "LIVE",
-                    color = LiveOrange,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 13.sp,
-                )
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                        text = "LIVE",
+                        color = LiveOrange,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp,
+                    )
+                    game.gameTime?.takeIf { it > 0 }?.let { gt ->
+                        Text(
+                            text = formatGameClock(gt),
+                            color = DotaMuted,
+                            fontSize = 11.sp,
+                        )
+                    }
+                }
             }
 
             Spacer(Modifier.height(12.dp))
@@ -447,18 +457,24 @@ private fun SummaryMatchCard(
             TeamScoreRow(
                 name = match.radiantName ?: stringResource(R.string.radiant),
                 logoUrl = match.radiantLogoUrl,
-                score = match.radiantScore ?: 0,
+                score = match.seriesRadiantWins ?: match.radiantScore ?: 0,
                 onClick = { match.radiantTeamId?.let(onOpenTeam) },
             )
             Spacer(Modifier.height(8.dp))
             TeamScoreRow(
                 name = match.direName ?: stringResource(R.string.dire),
                 logoUrl = match.direLogoUrl,
-                score = match.direScore ?: 0,
+                score = match.seriesDireWins ?: match.direScore ?: 0,
                 onClick = { match.direTeamId?.let(onOpenTeam) },
             )
         }
     }
+}
+
+private fun formatGameClock(gameTimeSec: Int): String {
+    val m = gameTimeSec / 60
+    val s = gameTimeSec % 60
+    return "%d:%02d".format(m, s)
 }
 
 @Composable

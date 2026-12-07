@@ -15,6 +15,8 @@ data class Tournament(
     val location: String? = null,
     val format: String? = null,
     val series: String? = null,
+    /** Short event blurb from Liquipedia Event section. */
+    val description: String? = null,
     val imageUrl: String? = null,
     val liquipediaUrl: String? = null,
     val source: DataSource = DataSource.OPENDOTA,
@@ -131,6 +133,7 @@ data class PeerStat(
     val avatarUrl: String? = null,
 )
 
+@Serializable
 enum class LeaderboardRegion(val apiId: String) {
     AMERICAS("americas"),
     EUROPE("europe"),
@@ -138,14 +141,18 @@ enum class LeaderboardRegion(val apiId: String) {
     CHINA("china"),
 }
 
+@Serializable
 data class LeaderboardEntry(
     val rank: Int,
     val name: String,
     val teamTag: String? = null,
     val teamId: Long? = null,
     val countryCode: String? = null,
+    val accountId: Long? = null,
+    val avatarUrl: String? = null,
 )
 
+@Serializable
 data class RegionLeaderboard(
     val region: LeaderboardRegion,
     val updatedAt: Long? = null,
@@ -171,6 +178,9 @@ data class MatchSummary(
     val startTime: Long? = null,
     val leagueName: String? = null,
     val seriesId: Long? = null,
+    /** Aggregated series map wins when this row represents a BoX series. */
+    val seriesRadiantWins: Int? = null,
+    val seriesDireWins: Int? = null,
     val heroId: Int? = null,
     val kills: Int? = null,
     val deaths: Int? = null,
@@ -189,6 +199,7 @@ data class NotificationSettings(
     val pollIntervalMinutes: Int = 15,
 )
 
+@Serializable
 data class MatchDetails(
     val summary: MatchSummary,
     val radiantTeamId: Long? = null,
@@ -203,6 +214,7 @@ data class MatchDetails(
     val players: List<MatchPlayer> = emptyList(),
 )
 
+@Serializable
 data class MatchPlayer(
     val accountId: Long?,
     /** Official nick preferred; falls back to Steam persona. */
@@ -256,6 +268,7 @@ data class LivePlayer(
     val team: Int?,
 )
 
+@Serializable
 data class NewsArticle(
     val id: String,
     val title: String,
@@ -267,6 +280,7 @@ data class NewsArticle(
     val imageUrl: String? = null,
 )
 
+@Serializable
 enum class NewsSource(
     val id: String,
     val displayName: String,
@@ -282,6 +296,7 @@ enum class NewsSource(
     }
 }
 
+@Serializable
 data class Hero(
     val id: Int,
     val name: String,
@@ -307,6 +322,7 @@ data class Hero(
     val abilities: List<HeroAbility> = emptyList(),
 )
 
+@Serializable
 data class HeroAbility(
     val key: String,
     val name: String,
@@ -398,6 +414,7 @@ data class PatchHeroChange(
     val abilities: List<PatchAbilityChange> = emptyList(),
 )
 
+@Serializable
 data class PatchIndexEntry(
     val patch: String,
     val version: String?,

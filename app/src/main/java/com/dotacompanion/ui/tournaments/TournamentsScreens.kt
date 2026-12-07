@@ -277,6 +277,10 @@ fun TournamentDetailScreen(
                             d.tournament.location?.let { MetaRow(stringResource(R.string.location), it) }
                             d.tournament.series?.let { MetaRow(stringResource(R.string.series), it) }
                             d.tournament.format?.let { MetaRow(stringResource(R.string.format), it) }
+                            d.tournament.description?.takeIf { it.isNotBlank() }?.let {
+                                Spacer(Modifier.height(6.dp))
+                                Text(it, color = DotaMuted, style = MaterialTheme.typography.bodyMedium)
+                            }
                             d.bracketNote?.let { Text(it, color = DotaMuted) }
                             if (d.tournament.source == DataSource.LIQUIPEDIA ||
                                 !d.tournament.liquipediaUrl.isNullOrBlank()

@@ -1,5 +1,7 @@
 package com.dotacompanion.data.wiki
 
+import com.dotacompanion.data.local.ApiCacheStore
+import com.dotacompanion.data.local.CacheTtl
 import com.dotacompanion.data.opendota.OpenDotaApi
 import com.dotacompanion.data.opendota.runCatchingApi
 import com.dotacompanion.data.opendota.toGameItems
@@ -21,9 +23,11 @@ import com.dotacompanion.domain.model.PatchSection
 import com.dotacompanion.domain.model.RegionLeaderboard
 import com.dotacompanion.domain.repository.PreferencesRepository
 import com.dotacompanion.domain.repository.WikiRepository
+import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.flow.first
+import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -35,6 +39,7 @@ class WikiRepositoryImpl @Inject constructor(
     private val api: OpenDotaApi,
     private val valveApi: Dota2DatafeedApi,
     private val preferences: PreferencesRepository,
+    private val cache: ApiCacheStore,
 ) : WikiRepository {
 
     @Volatile private var heroesCache: List<Hero>? = null
@@ -43,6 +48,7 @@ class WikiRepositoryImpl @Inject constructor(
     @Volatile private var abilityDetails: Map<String, HeroAbility>? = null
     @Volatile private var valveNameById: Map<Int, ValveNamed>? = null
     private val leaderboardCache = java.util.concurrent.ConcurrentHashMap<LeaderboardRegion, RegionLeaderboard>()
+    @Volatile private var proAvatarByName: Map<String, Pair<Long?, String?>>? = null
 
     private val cdn = "https://cdn.cloudflare.steamstatic.com"
 
@@ -53,7 +59,17 @@ class WikiRepositoryImpl @Inject constructor(
     )
 
     override suspend fun getHeroes(): Result<List<Hero>> = runCatchingApi {
-        heroesCache ?: api.getHeroStats().map { it.toHero() }.also { heroesCache = it }
+        heroesCache?.let { return@runCatchingApi it }
+        val key = "wiki_heroes:v1"
+        val ser = ListSerializer(Hero.serializer())
+        cache.getFresh(key, CacheTtl.HEROES_MS, ser)?.also {
+            heroesCache = it
+            return@runCatchingApi it
+        }
+        api.getHeroStats().map { it.toHero() }.also {
+            heroesCache = it
+            cache.put(key, it, ser)
+        }
     }
 
     override suspend fun getHero(heroId: Int): Result<Hero> = runCatchingApi {
@@ -63,13 +79,19 @@ class WikiRepositoryImpl @Inject constructor(
     }
 
     override suspend fun getItems(): Result<List<GameItem>> = runCatchingApi {
-        itemsCache ?: api.getItemConstants().toGameItems()
+        itemsCache?.let { return@runCatchingApi it }
+        val key = "wiki_items:v1"
+        // GameItem may not be serializable yet — keep RAM + skip Room if needed.
+        api.getItemConstants().toGameItems()
             .filter { it.name.isNotBlank() && (it.cost != null || it.hint.isNotEmpty() || it.attributes.isNotEmpty() || it.abilities.isNotEmpty()) }
             .also { itemsCache = it }
     }
 
     override suspend fun getPatchIndex(): Result<List<PatchIndexEntry>> = runCatchingApi {
         val lang = valveLanguage()
+        val key = "wiki_patches:$lang"
+        val ser = ListSerializer(PatchIndexEntry.serializer())
+        cache.getFresh(key, CacheTtl.PATCHES_MS, ser)?.let { return@runCatchingApi it }
         valveApi.getPatchList(lang).patches
             .mapNotNull { dto ->
                 val version = dto.patchNumber ?: dto.patchName ?: return@mapNotNull null
@@ -80,6 +102,7 @@ class WikiRepositoryImpl @Inject constructor(
                 )
             }
             .sortedByDescending { it.timestamp ?: 0L }
+            .also { cache.put(key, it, ser) }
     }
 
     override suspend fun getLeaderboard(
@@ -87,9 +110,16 @@ class WikiRepositoryImpl @Inject constructor(
         forceRefresh: Boolean,
     ): Result<RegionLeaderboard> =
         runCatchingApi {
+            val key = "wiki_leaderboard:v2:${region.apiId}"
+            val ser = RegionLeaderboard.serializer()
             if (!forceRefresh) {
                 leaderboardCache[region]?.let { return@runCatchingApi it }
+                cache.getFresh(key, CacheTtl.LEADERBOARD_MS, ser)?.also {
+                    leaderboardCache[region] = it
+                    return@runCatchingApi it
+                }
             }
+            val avatars = proAvatarIndex()
             val raw = valveApi.getDivisionLeaderboard(region.apiId)
             RegionLeaderboard(
                 region = region,
@@ -97,16 +127,35 @@ class WikiRepositoryImpl @Inject constructor(
                 entries = raw.leaderboard.mapNotNull { dto ->
                     val rank = dto.rank ?: return@mapNotNull null
                     val name = dto.name?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                    val hit = avatars[name.lowercase(Locale.US)]
                     LeaderboardEntry(
                         rank = rank,
                         name = name,
                         teamTag = dto.teamTag,
                         teamId = dto.teamId?.takeIf { it > 0 },
                         countryCode = dto.country?.uppercase(),
+                        accountId = hit?.first,
+                        avatarUrl = hit?.second,
                     )
                 },
-            ).also { leaderboardCache[region] = it }
+            ).also {
+                leaderboardCache[region] = it
+                cache.put(key, it, ser)
+            }
         }
+
+    private suspend fun proAvatarIndex(): Map<String, Pair<Long?, String?>> {
+        proAvatarByName?.let { return it }
+        val map = runCatching { api.getProPlayers() }.getOrDefault(emptyList())
+            .mapNotNull { p ->
+                val name = p.name?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val avatar = p.avatarfull ?: p.avatar
+                name.lowercase(Locale.US) to (p.accountId to avatar)
+            }
+            .toMap()
+        proAvatarByName = map
+        return map
+    }
 
     override suspend fun getPatchNotes(patch: String): Result<PatchNotes> = runCatchingApi {
         val lang = valveLanguage()

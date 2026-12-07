@@ -265,11 +265,12 @@ class WikiViewModel @Inject constructor(
         val favoriteNames = resolvedFavorites.map { it.name.lowercase(Locale.US) }.toSet()
         val rankingPlayers = slice.mapNotNull { entry ->
             if (entry.name.lowercase(Locale.US) in favoriteNames) return@mapNotNull null
-            // Synthetic id: negative hash so list keys stay unique until resolved on tap.
-            val syntheticId = -1L - (entry.name.lowercase(Locale.US).hashCode().toLong() and 0x7fffffff)
+            val accountId = entry.accountId?.takeIf { it > 0 }
+                ?: (-1L - (entry.name.lowercase(Locale.US).hashCode().toLong() and 0x7fffffff))
             PlayerSummary(
-                accountId = syntheticId,
+                accountId = accountId,
                 name = entry.name,
+                avatarUrl = entry.avatarUrl,
                 countryCode = entry.countryCode,
                 leaderboardRank = entry.rank,
                 personaname = entry.teamTag,
@@ -500,6 +501,10 @@ class WikiViewModel @Inject constructor(
 
     fun openLeaderboardPlayer(entry: LeaderboardEntry, onOpenPlayer: (Long) -> Unit) {
         if (_state.value.resolvingPlayerName != null) return
+        entry.accountId?.takeIf { it > 0 }?.let {
+            onOpenPlayer(it)
+            return
+        }
         viewModelScope.launch {
             _state.update { it.copy(resolvingPlayerName = entry.name) }
             playerRepository.searchPlayers(entry.name)
@@ -763,7 +768,14 @@ private fun RankingsPage(
                                 style = MaterialTheme.typography.titleMedium,
                                 modifier = Modifier.width(48.dp),
                             )
-                            Column(Modifier.weight(1f)) {
+                            ThumbAsyncImage(
+                                model = entry.avatarUrl,
+                                contentDescription = entry.name,
+                                modifier = Modifier.clip(CircleShape),
+                                size = 36.dp,
+                                contentScale = ContentScale.Crop,
+                            )
+                            Column(Modifier.padding(start = 10.dp).weight(1f)) {
                                 Text(
                                     entry.name,
                                     color = DotaCream,
