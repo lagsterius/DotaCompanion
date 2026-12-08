@@ -77,11 +77,13 @@ class LiquipediaWikiTournamentList @Inject constructor(
                 "DotaCompanion/1.0 (personal; non-commercial; https://github.com/lagsterius/DotaCompanion)",
             )
             .header("Accept", "application/json")
+            .header("Api-User-Agent", "DotaCompanion/1.0 (https://github.com/lagsterius/DotaCompanion)")
             .get()
             .build()
         client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) error("Liquipedia wiki HTTP ${response.code}")
             val body = response.body?.string().orEmpty()
+            if (body.contains("\"error\"") && !body.contains("\"parse\"")) return ""
             return json.decodeFromString(MwHtmlParseResponse.serializer(), body)
                 .parse?.text?.html.orEmpty()
         }

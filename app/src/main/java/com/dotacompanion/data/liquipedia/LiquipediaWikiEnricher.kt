@@ -118,28 +118,29 @@ class LiquipediaWikiEnricher @Inject constructor(
         var wikitext = parseWikitextWithFallback(pageTitle)
         if (wikitext.isBlank()) {
             // Listing titles can differ from canonical LP page (e.g. Season_26 → /26).
-            val searched = search(tournament.name.replace('_', ' '))
-                .firstOrNull { title ->
-                    !title.contains("/Qualifier", ignoreCase = true) &&
-                        !title.contains("Disambiguation", ignoreCase = true)
-                }
+            val searched = pickSearchTitle(
+                query = tournament.name.replace('_', ' '),
+                preferred = pageTitle,
+            )
             if (!searched.isNullOrBlank()) {
                 pageTitle = searched
                 wikitext = parseWikitextWithFallback(searched)
             }
         }
-        if (wikitext.isBlank()) {
-            // Still open the screen with metadata we already know (from the list card).
-            return TournamentDetails(tournament = tournament.copy(source = DataSource.LIQUIPEDIA))
+        val info = if (wikitext.isNotBlank()) {
+            parseInfobox(wikitext, "Infobox league")
+                .ifEmpty { parseInfobox(wikitext, "Infobox Tournament") }
+        } else {
+            emptyMap()
         }
-        val info = parseInfobox(wikitext, "Infobox league")
-            .ifEmpty { parseInfobox(wikitext, "Infobox Tournament") }
 
         val prize = info["prizepoolusd"]?.let { "$$it" }
-            ?: info["prizepool"]
+            ?: info["prizepool"]?.takeIf { it.isNotBlank() && it != "0" }
+            ?: (if (wikitext.isNotBlank()) extractPrizeFromSection(wikitext) else null)
         val tier = info["liquipediatier"]?.let { "Tier $it" } ?: info["liquipediatiertype"]
         val status = deriveStatus(info["sdate"], info["edate"], tournament.status)
-        val description = extractEventDescription(wikitext) ?: tournament.description
+        val description = (if (wikitext.isNotBlank()) extractEventDescription(wikitext) else null)
+            ?: tournament.description
         val enrichedTournament = tournament.copy(
             name = info["name"]?.takeIf { it.isNotBlank() } ?: tournament.name,
             status = status,
@@ -157,14 +158,29 @@ class LiquipediaWikiEnricher @Inject constructor(
             source = DataSource.LIQUIPEDIA,
         )
 
-        var teams = runCatching { parseParticipants(wikitext) }.getOrDefault(emptyList())
-        var scheduled = runCatching { parseMatches(wikitext) }.getOrDefault(emptyList())
-        var bracket = runCatching { parseBracketRounds(wikitext) }.getOrDefault(emptyList())
+        var teams = if (wikitext.isNotBlank()) {
+            runCatching { parseParticipants(wikitext) }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+        var scheduled = if (wikitext.isNotBlank()) {
+            runCatching { parseMatches(wikitext) }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+        var bracket = if (wikitext.isNotBlank()) {
+            runCatching { parseBracketRounds(wikitext) }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
 
         // Modern LP pages leave {{Match}} empty in wikitext; results live in rendered HTML / subpages.
+        // Also used when wikitext fetch fails but the page title is known.
         if (scheduled.isEmpty() || bracket.isEmpty() || teams.isEmpty()) {
             val htmlPages = linkedSetOf(pageTitle).apply {
-                addAll(findContentSubpages(pageTitle).take(4))
+                if (wikitext.isNotBlank()) {
+                    addAll(findContentSubpages(pageTitle).take(4))
+                }
             }
             htmlPages.forEach { sub ->
                 val html = runCatching { parseHtml(sub) }.getOrDefault("")
@@ -187,8 +203,11 @@ class LiquipediaWikiEnricher @Inject constructor(
             bracket = com.dotacompanion.data.opendota.BracketBuilder.fromMatchSummaries(scheduled)
         }
         val standings = runCatching { buildStandingsFromMatches(scheduled) }.getOrDefault(emptyList())
-            .ifEmpty { parsePrizePoolStandings(wikitext) }
+            .ifEmpty {
+                if (wikitext.isNotBlank()) parsePrizePoolStandings(wikitext) else emptyList()
+            }
 
+        // Still open with list-card meta when Liquipedia returns nothing usable.
         return TournamentDetails(
             tournament = enrichedTournament,
             teams = teams.ifEmpty {
@@ -230,8 +249,11 @@ class LiquipediaWikiEnricher @Inject constructor(
             location = w.location ?: t.location,
             format = w.format ?: t.format,
             series = w.series ?: t.series,
+            description = w.description ?: t.description,
             liquipediaUrl = w.liquipediaUrl ?: t.liquipediaUrl,
-            source = if (w.prizePool != null || w.organizer != null || w.format != null) {
+            source = if (w.prizePool != null || w.organizer != null || w.format != null ||
+                w.description != null
+            ) {
                 DataSource.LIQUIPEDIA
             } else {
                 t.source
@@ -353,10 +375,8 @@ class LiquipediaWikiEnricher @Inject constructor(
             .replace(Regex("""\s*\(.*?\)\s*"""), " ")
             .trim()
         if (name.isBlank()) return null
-        return search(name).firstOrNull { title ->
-            !title.contains("/Qualifier", ignoreCase = true) &&
-                !title.contains("Disambiguation", ignoreCase = true)
-        } ?: search(name).firstOrNull()
+        return pickSearchTitle(name, preferred = tournament.liquipediaUrl?.substringAfter("/dota2/"))
+            ?: search(name).firstOrNull { it.lowercase(Locale.US) != "main page" }
     }
 
     private fun search(query: String): List<String> {
@@ -365,7 +385,7 @@ class LiquipediaWikiEnricher @Inject constructor(
             .addQueryParameter("action", "query")
             .addQueryParameter("list", "search")
             .addQueryParameter("srsearch", query)
-            .addQueryParameter("srlimit", "5")
+            .addQueryParameter("srlimit", "8")
             .addQueryParameter("format", "json")
             .build()
         val body = runCatching { get(url.toString()) }.getOrDefault("")
@@ -374,6 +394,30 @@ class LiquipediaWikiEnricher @Inject constructor(
             json.decodeFromString(MwSearchResponse.serializer(), body)
         }.getOrNull() ?: return emptyList()
         return parsed.query?.search.orEmpty().mapNotNull { it.title }
+    }
+
+    /** MediaWiki search often ranks Main Page first for live tournament queries. */
+    private fun pickSearchTitle(query: String, preferred: String?): String? {
+        val results = search(query).filter { title ->
+            val lower = title.lowercase(Locale.US)
+            lower != "main page" &&
+                !lower.contains("disambiguation") &&
+                !lower.contains("/qualifier")
+        }
+        if (results.isEmpty()) return null
+        val prefNorm = preferred?.replace(' ', '_')?.lowercase(Locale.US)
+        results.firstOrNull { it.replace(' ', '_').lowercase(Locale.US) == prefNorm }?.let { return it }
+        val tokens = query.lowercase(Locale.US)
+            .split(Regex("""[^a-z0-9]+"""))
+            .filter { it.length >= 3 }
+            .take(4)
+        if (tokens.isNotEmpty()) {
+            results.firstOrNull { title ->
+                val t = title.lowercase(Locale.US)
+                tokens.count { token -> t.contains(token) } >= (tokens.size / 2).coerceAtLeast(1)
+            }?.let { return it }
+        }
+        return results.firstOrNull()
     }
 
     private fun parseWikitextWithFallback(pageTitle: String): String {
@@ -406,24 +450,38 @@ class LiquipediaWikiEnricher @Inject constructor(
     }
 
     private fun get(url: String): String {
-        val request = Request.Builder()
-            .url(url)
-            .cacheControl(CacheControl.FORCE_NETWORK)
-            .header(
-                "User-Agent",
-                "DotaCompanion/1.0 (personal; non-commercial; https://github.com/lagsterius/DotaCompanion)",
-            )
-            .header("Accept", "application/json")
-            .header("Api-User-Agent", "DotaCompanion/1.0 (https://github.com/lagsterius/DotaCompanion)")
-            .get()
-            .build()
-        client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) error("Liquipedia wiki HTTP ${response.code}")
-            val body = response.body?.string().orEmpty()
-            // MediaWiki returns HTTP 200 with {"error":...} for missing pages.
-            if (body.contains("\"error\"") && !body.contains("\"parse\"")) return ""
-            return body
+        var lastError: Exception? = null
+        repeat(3) { attempt ->
+            val request = Request.Builder()
+                .url(url)
+                .cacheControl(CacheControl.FORCE_NETWORK)
+                .header(
+                    "User-Agent",
+                    "DotaCompanion/1.0 (personal; non-commercial; https://github.com/lagsterius/DotaCompanion)",
+                )
+                .header("Accept", "application/json")
+                .header("Api-User-Agent", "DotaCompanion/1.0 (https://github.com/lagsterius/DotaCompanion)")
+                .get()
+                .build()
+            try {
+                client.newCall(request).execute().use { response ->
+                    if (response.code == 429 || response.code == 503) {
+                        lastError = IllegalStateException("Liquipedia wiki HTTP ${response.code}")
+                        Thread.sleep(400L * (attempt + 1))
+                        return@use
+                    }
+                    if (!response.isSuccessful) error("Liquipedia wiki HTTP ${response.code}")
+                    val body = response.body?.string().orEmpty()
+                    // MediaWiki returns HTTP 200 with {"error":...} for missing pages.
+                    if (body.contains("\"error\"") && !body.contains("\"parse\"")) return ""
+                    return body
+                }
+            } catch (e: Exception) {
+                lastError = e
+                if (attempt < 2) Thread.sleep(350L * (attempt + 1))
+            }
         }
+        throw lastError ?: IllegalStateException("Liquipedia wiki request failed")
     }
 
     private fun parseInfobox(wikitext: String, boxName: String): Map<String, String> {
@@ -474,14 +532,36 @@ class LiquipediaWikiEnricher @Inject constructor(
     }
 
     private fun extractEventDescription(wikitext: String): String? {
-        val raw = section(wikitext, "Event") ?: return null
+        val raw = section(wikitext, "Event")
+            ?: section(wikitext, "Format")
+            ?: section(wikitext, "Overview")
+            ?: return null
         return cleanWikiLinks(
             raw.lineSequence()
                 .map { it.trim() }
-                .filter { it.isNotBlank() && !it.startsWith("{{") && !it.startsWith("|") }
+                .filter { it.isNotBlank() && !it.startsWith("{{") && !it.startsWith("|") && !it.startsWith("!") }
                 .take(4)
                 .joinToString(" "),
-        )?.take(600)?.takeIf { it.length > 40 }
+        )?.take(600)?.takeIf { it.length > 24 }
+    }
+
+    private fun extractPrizeFromSection(wikitext: String): String? {
+        val raw = section(wikitext, "Prize Pool") ?: return null
+        Regex("""(?:USD|US\$|\$)\s*([0-9][0-9,]*(?:\.\d+)?)""", RegexOption.IGNORE_CASE)
+            .find(raw)
+            ?.groupValues
+            ?.getOrNull(1)
+            ?.let { return "$$it" }
+        Regex("""\|\s*prizepool\s*=\s*([^\n|]+)""", RegexOption.IGNORE_CASE)
+            .find(raw)
+            ?.groupValues
+            ?.getOrNull(1)
+            ?.trim()
+            ?.takeIf { it.isNotBlank() && it != "0" }
+            ?.let { value ->
+                return if (value.startsWith("$")) value else "$$value"
+            }
+        return null
     }
 
     private fun findContentSubpages(pageTitle: String): List<String> {
@@ -617,20 +697,21 @@ class LiquipediaWikiEnricher @Inject constructor(
     }
 
     private fun parsePrizePoolStandings(wikitext: String): List<StandingRow> {
+        val scope = section(wikitext, "Prize Pool") ?: wikitext.take(12_000)
         val rows = mutableListOf<StandingRow>()
         Regex(
             """\{\{\s*Slot[^|]*\|place=([^\n|]+)\|[^|]*\|[^|]*\|[^|]*\|participant=([^\n|]+)""",
             RegexOption.IGNORE_CASE,
-        ).findAll(wikitext).forEach { m ->
+        ).findAll(scope).forEach { m ->
             val place = m.groupValues[1].trim()
             val team = cleanWikiLinks(m.groupValues[2].trim()) ?: return@forEach
             rows += StandingRow(place = place, teamName = team)
         }
         if (rows.isNotEmpty()) return rows.distinctBy { it.teamName.lowercase(Locale.US) }
         Regex(
-            """\|\s*place\s*=\s*([^\n|]+).*?\|\s*participant\s*=\s*([^\n|]+)""",
-            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
-        ).findAll(wikitext).take(24).forEach { m ->
+            """\|\s*place\s*=\s*([^\n|]+)\n\|\s*participant\s*=\s*([^\n|]+)""",
+            RegexOption.IGNORE_CASE,
+        ).findAll(scope).take(24).forEach { m ->
             val place = m.groupValues[1].trim()
             val team = cleanWikiLinks(m.groupValues[2].trim()) ?: return@forEach
             rows += StandingRow(place = place, teamName = team)
@@ -714,8 +795,7 @@ class LiquipediaWikiEnricher @Inject constructor(
         val results = mutableListOf<MatchSummary>()
         var idx = 0
         while (true) {
-            val start = wikitext.indexOf("{{Match", idx, ignoreCase = true)
-            if (start < 0) break
+            val start = findMatchTemplateStart(wikitext, idx) ?: break
             var depth = 0
             var i = start
             var end = -1
@@ -778,6 +858,18 @@ class LiquipediaWikiEnricher @Inject constructor(
         return results
             .filter { it.radiantName != "TBD" || it.direName != "TBD" || it.matchId > 0 }
             .distinctBy { "${it.radiantName}|${it.direName}|${it.startTime}|${it.matchId}" }
+    }
+
+    /** Skip {{Matchlist}} / {{Matchmaps}} / {{Matches}} — only real {{Match}} templates. */
+    private fun findMatchTemplateStart(wikitext: String, from: Int): Int? {
+        var idx = from
+        while (true) {
+            val start = wikitext.indexOf("{{Match", idx, ignoreCase = true)
+            if (start < 0) return null
+            val after = start + "{{Match".length
+            if (after >= wikitext.length || !wikitext[after].isLetter()) return start
+            idx = after
+        }
     }
 
     private fun extractTeamOpponent(block: String, n: Int): String? {

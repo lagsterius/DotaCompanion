@@ -21,6 +21,8 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -31,6 +33,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -119,6 +122,15 @@ class MatchDetailViewModel @Inject constructor(
 
     private fun loadMatch(matchId: Long, keepSeries: Boolean) {
         viewModelScope.launch {
+            if (matchId <= 0L) {
+                _state.update {
+                    it.copy(
+                        loading = false,
+                        error = com.dotacompanion.data.opendota.MatchUnavailableException(),
+                    )
+                }
+                return@launch
+            }
             _state.update {
                 it.copy(
                     loading = true,
@@ -186,6 +198,7 @@ fun MatchDetailScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     var teamTab by rememberSaveable { mutableIntStateOf(0) }
+    var scoresVisible by rememberSaveable { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize()) {
         TopAppBar(
@@ -193,6 +206,17 @@ fun MatchDetailScreen(
             navigationIcon = {
                 IconButton(onClick = onBack) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, null, tint = DotaCream)
+                }
+            },
+            actions = {
+                IconButton(onClick = { scoresVisible = !scoresVisible }) {
+                    Icon(
+                        imageVector = if (scoresVisible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                        contentDescription = stringResource(
+                            if (scoresVisible) R.string.hide_scores else R.string.show_scores,
+                        ),
+                        tint = DotaGold,
+                    )
                 }
             },
             colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
@@ -213,6 +237,7 @@ fun MatchDetailScreen(
                             SeriesGamePicker(
                                 games = state.seriesGames,
                                 selectedMatchId = state.selectedMatchId,
+                                showScores = scoresVisible,
                                 onSelect = viewModel::selectSeriesGame,
                             )
                         }
@@ -220,6 +245,7 @@ fun MatchDetailScreen(
                     item {
                         MatchScoreCard(
                             details = d,
+                            showScores = scoresVisible,
                             onOpenTeam = onOpenTeam,
                         )
                     }
@@ -279,6 +305,7 @@ fun MatchDetailScreen(
 private fun SeriesGamePicker(
     games: List<MatchSummary>,
     selectedMatchId: Long,
+    showScores: Boolean,
     onSelect: (Long) -> Unit,
 ) {
     Column(Modifier.fillMaxWidth()) {
@@ -289,7 +316,7 @@ private fun SeriesGamePicker(
                 val selected = game.matchId == selectedMatchId
                 val label = buildString {
                     append(stringResource(R.string.series_game, index + 1))
-                    if (game.radiantWin != null) {
+                    if (showScores && game.radiantWin != null) {
                         append(" · ")
                         append("${game.radiantScore ?: 0}:${game.direScore ?: 0}")
                     }
@@ -321,6 +348,7 @@ private fun SeriesGamePicker(
 @Composable
 private fun MatchScoreCard(
     details: MatchDetails,
+    showScores: Boolean,
     onOpenTeam: (Long) -> Unit,
 ) {
     val s = details.summary
@@ -352,7 +380,7 @@ private fun MatchScoreCard(
             TeamBlock(
                 name = radiantName,
                 logo = details.radiantLogoUrl,
-                gold = details.radiantNetWorth,
+                gold = if (showScores) details.radiantNetWorth else null,
                 modifier = Modifier.weight(1f),
                 onClick = { details.radiantTeamId?.let(onOpenTeam) },
             )
@@ -361,27 +389,32 @@ private fun MatchScoreCard(
                 modifier = Modifier.padding(horizontal = 8.dp),
             ) {
                 Text(
-                    text = if (s.radiantWin == true) "1 : 0" else if (s.radiantWin == false) "0 : 1" else "—",
+                    text = when {
+                        !showScores -> "• : •"
+                        s.radiantWin == true -> "1 : 0"
+                        s.radiantWin == false -> "0 : 1"
+                        else -> "—"
+                    },
                     color = Color.White,
                     fontSize = 28.sp,
                     fontWeight = FontWeight.Bold,
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = "${s.radiantScore ?: 0}",
-                        color = DotaRadiant,
+                        text = if (showScores) "${s.radiantScore ?: 0}" else "•",
+                        color = if (showScores) DotaRadiant else DotaMuted,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(" : ", color = DotaMuted, fontSize = 14.sp)
                     Text(
-                        text = "${s.direScore ?: 0}",
-                        color = DotaDire,
+                        text = if (showScores) "${s.direScore ?: 0}" else "•",
+                        color = if (showScores) DotaDire else DotaMuted,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
                 }
-                if (hasNw && goldLead != 0) {
+                if (showScores && hasNw && goldLead != 0) {
                     Spacer(Modifier.height(8.dp))
                     val leadTeam = if (goldLead > 0) radiantName else direName
                     val leadColor = if (goldLead > 0) DotaRadiant else DotaDire
@@ -401,7 +434,7 @@ private fun MatchScoreCard(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                } else if (hasNw) {
+                } else if (showScores && hasNw) {
                     Spacer(Modifier.height(8.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         GoldCoinIcon(size = 14.dp)

@@ -205,8 +205,8 @@ data class LpMatch(
 )
 
 fun LpMatch.toSummary(): MatchSummary = MatchSummary(
-    matchId = matchid?.toLongOrNull()
-        ?: listOfNotNull(opponent1, opponent2, date).joinToString().hashCode().toLong(),
+    // Only real Steam/OpenDota match ids are navigable; never invent hash ids.
+    matchId = matchid?.toLongOrNull()?.takeIf { it > 0L } ?: 0L,
     radiantName = opponent1,
     direName = opponent2,
     radiantScore = opponent1score?.toIntOrNull(),

@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.dotacompanion.R
+import com.dotacompanion.data.opendota.MatchUnavailableException
 import com.dotacompanion.data.opendota.RateLimitException
 import com.dotacompanion.ui.theme.DotaBackgroundBrush
 import com.dotacompanion.ui.theme.DotaButtonBorder
@@ -200,6 +201,7 @@ fun ErrorBox(
 ) {
     val message = when (error) {
         is RateLimitException -> stringResource(R.string.error_rate_limit)
+        is MatchUnavailableException -> stringResource(R.string.error_match_unavailable)
         is IOException -> stringResource(R.string.error_network)
         else -> stringResource(R.string.error_generic)
     }

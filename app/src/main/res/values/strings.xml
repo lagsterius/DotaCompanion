@@ -73,6 +73,9 @@
     <string name="error_generic">Something went wrong</string>
     <string name="error_network">Network error. Check your connection.</string>
     <string name="error_rate_limit">Rate limit reached. Try again shortly.</string>
+    <string name="error_match_unavailable">Match stats are not ready yet. Try again later.</string>
+    <string name="show_scores">Show scores</string>
+    <string name="hide_scores">Hide scores</string>
     <string name="empty_list">Nothing here yet</string>
     <string name="loading">Loading…</string>
     <string name="prize_pool">Prize pool</string>

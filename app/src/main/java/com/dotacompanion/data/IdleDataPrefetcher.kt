@@ -63,7 +63,8 @@ class IdleDataPrefetcher @Inject constructor(
     private suspend fun prefetchOnce() = mutex.withLock {
         matchRepository.getLiveGames()
         matchRepository.getRecentProMatches()
-        matchRepository.getUpcomingProMatches()
+        // Upcoming pulls Liquipedia tournament details — only warm when already idle/cached.
+        runCatching { matchRepository.getUpcomingProMatches() }
         tournamentRepository.getTournaments(TournamentStatus.RUNNING)
         tournamentRepository.getTournaments(TournamentStatus.UPCOMING)
         wikiRepository.getLeaderboard(LeaderboardRegion.EUROPE, forceRefresh = false)

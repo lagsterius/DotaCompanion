@@ -339,7 +339,7 @@ class CompositeTournamentRepository @Inject constructor(
             .replace('+', ' ')
             .trim()
         val seed = findListed(pageId)
-        val cacheKey = "tournament_detail:v8:$pageId"
+        val cacheKey = "tournament_detail:v9:$pageId"
         val detailSer = TournamentDetails.serializer()
         // Past/rich details stay forever; live/upcoming require schedule content in cache.
         runCatching {
@@ -348,19 +348,30 @@ class CompositeTournamentRepository @Inject constructor(
                 stale == null -> null
                 isPastTournament(stale) && hasRichDetails(stale) -> stale
                 else -> cache.getFresh(cacheKey, CacheTtl.TOURNAMENT_DETAIL_MS, detailSer)
-                    ?.takeIf { hasRichDetails(it) || (hasUsefulDetails(it) && isPastTournament(it)) }
+                    ?.takeIf { hasRichDetails(it) }
             }
         }.getOrNull()?.let {
             return Result.success(it)
         }
         if (liquipedia.isAvailable() && !pageId.all { it.isDigit() }) {
-            val lp = liquipedia.getTournamentDetails(pageId)
-            val useful = lp.getOrNull()?.takeIf { hasUsefulDetails(it) }
-            if (useful != null) {
-                runCatching { cache.put(cacheKey, useful, detailSer) }
-                return Result.success(useful)
+            val lp = liquipedia.getTournamentDetails(pageId).getOrNull()
+            if (lp != null && hasRichDetails(lp)) {
+                runCatching { cache.put(cacheKey, lp, detailSer) }
+                return Result.success(lp)
             }
-            // LPDB miss / sparse row → fall through to free wiki parse.
+            // Sparse LPDB row → fall through to free wiki parse (keep LP meta as seed).
+            if (lp != null && seed == null) {
+                // Prefer LPDB tournament meta when list seed is missing.
+                return runCatching {
+                    wikiEnricher.enrich(lp)
+                }.recoverCatching {
+                    lp
+                }.onSuccess { details ->
+                    if (hasRichDetails(details) || (hasUsefulDetails(details) && isPastTournament(details))) {
+                        runCatching { cache.put(cacheKey, details, detailSer) }
+                    }
+                }
+            }
         }
         if (!pageId.all { it.isDigit() }) {
             return runCatching {
@@ -620,42 +631,28 @@ class OpenDotaMatchRepository @Inject constructor(
     private val teamLogoCache: TeamLogoCache,
 ) : MatchRepository {
     override suspend fun getMatch(matchId: Long): Result<MatchDetails> = runCatchingApi {
-        val key = "match_detail:v1:$matchId"
+        if (matchId <= 0L) throw MatchUnavailableException()
+        val key = "match_detail:v2:$matchId"
         val ser = MatchDetails.serializer()
         cache.getImmutable(key, ser)?.let { return@runCatchingApi it }
         cache.getFresh(key, CacheTtl.MATCH_DETAIL_MS, ser)?.let { return@runCatchingApi it }
-        coroutineScope {
-            val matchDeferred = async { api.getMatch(matchId) }
-            val proNamesDeferred = async {
-                runCatching { api.getProPlayers() }.getOrDefault(emptyList())
-                    .mapNotNull { p ->
-                        val id = p.accountId ?: return@mapNotNull null
-                        val nick = p.name?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                        id to nick
-                    }
-                    .toMap()
-            }
-            val details = matchDeferred.await().toDetails(proNameByAccount = proNamesDeferred.await())
-            val radiantLogo = async {
-                details.radiantTeamId?.takeIf { it > 0 }?.let { id ->
-                    runCatching { api.getTeam(id).logoUrl }.getOrNull()
-                        ?.takeIf { it.startsWith("http") }
-                }
-            }
-            val direLogo = async {
-                details.direTeamId?.takeIf { it > 0 }?.let { id ->
-                    runCatching { api.getTeam(id).logoUrl }.getOrNull()
-                        ?.takeIf { it.startsWith("http") }
-                }
-            }
-            details.copy(
-                radiantLogoUrl = radiantLogo.await() ?: details.radiantLogoUrl,
-                direLogoUrl = direLogo.await() ?: details.direLogoUrl,
-            ).also { finished ->
-                // Finished games never change — keep forever.
-                if (finished.summary.radiantWin != null) {
-                    cache.put(key, finished, ser)
-                }
+        val dto = try {
+            api.getMatch(matchId)
+        } catch (e: retrofit2.HttpException) {
+            if (e.code() == 404) throw MatchUnavailableException(e)
+            throw e
+        }
+        val details = dto.toDetails(proNameByAccount = emptyMap())
+        val logos = teamLogoCache.resolveMany(
+            listOfNotNull(details.radiantTeamId, details.direTeamId).filter { it > 0 },
+        )
+        details.copy(
+            radiantLogoUrl = details.radiantTeamId?.let { logos[it] } ?: details.radiantLogoUrl,
+            direLogoUrl = details.direTeamId?.let { logos[it] } ?: details.direLogoUrl,
+        ).also { finished ->
+            // Finished games never change — keep forever. Skip caching live/unparsed shells.
+            if (finished.summary.radiantWin != null) {
+                cache.put(key, finished, ser)
             }
         }
     }
@@ -680,50 +677,64 @@ class OpenDotaMatchRepository @Inject constructor(
     }
 
     override suspend fun getUpcomingProMatches(): Result<List<MatchSummary>> = runCatchingApi {
+        val cacheKey = "upcoming_matches:v3"
+        val ser = ListSerializer(MatchSummary.serializer())
+        cache.getFresh(cacheKey, CacheTtl.TOURNAMENT_DETAIL_MS, ser)?.let {
+            return@runCatchingApi enrichLogos(it)
+        }
         val nowSec = System.currentTimeMillis() / 1000
         val horizonSec = 14L * 24 * 60 * 60
+        // Keep Liquipedia fan-out small — detail pages are expensive (wikitext + HTML).
         val running = tournamentRepository.getTournaments(TournamentStatus.RUNNING)
             .getOrDefault(emptyList())
-            .take(12)
+            .take(4)
         val upcomingTournaments = tournamentRepository.getTournaments(TournamentStatus.UPCOMING)
             .getOrDefault(emptyList())
-            .take(8)
+            .take(3)
         val byId = LinkedHashMap<String, MatchSummary>()
-        (running + upcomingTournaments).forEach { tournament ->
-            val details = tournamentRepository.getTournamentDetails(tournament.id).getOrNull()
-                ?: return@forEach
-            details.matches
-                .filter { match ->
-                    when (match.lifecycle) {
-                        MatchLifecycle.UPCOMING -> true
-                        MatchLifecycle.PAST -> false
-                        MatchLifecycle.LIVE -> false
-                    } &&
-                        match.radiantName?.isNotBlank() == true &&
-                        match.direName?.isNotBlank() == true &&
-                        match.radiantWin == null
+        coroutineScope {
+            (running + upcomingTournaments).map { tournament ->
+                async {
+                    tournament to tournamentRepository.getTournamentDetails(tournament.id).getOrNull()
                 }
-                .filter { match ->
-                    val start = match.startTime
-                    start == null || start in (nowSec - 7200)..(nowSec + horizonSec)
-                }
-                .forEach { match ->
-                    val key = listOfNotNull(
-                        match.matchId.takeIf { it > 0 }?.toString(),
-                        match.radiantName,
-                        match.direName,
-                        match.startTime?.toString(),
-                    ).joinToString("|")
-                    byId.putIfAbsent(
-                        key,
-                        match.copy(
-                            leagueName = match.leagueName ?: tournament.name,
-                            lifecycle = MatchLifecycle.UPCOMING,
-                        ),
-                    )
-                }
+            }.forEach { deferred ->
+                val (tournament, details) = deferred.await()
+                details ?: return@forEach
+                details.matches
+                    .filter { match ->
+                        when (match.lifecycle) {
+                            MatchLifecycle.UPCOMING -> true
+                            MatchLifecycle.PAST -> false
+                            MatchLifecycle.LIVE -> false
+                        } &&
+                            match.radiantName?.isNotBlank() == true &&
+                            match.direName?.isNotBlank() == true &&
+                            match.radiantWin == null
+                    }
+                    .filter { match ->
+                        val start = match.startTime
+                        start == null || start in (nowSec - 7200)..(nowSec + horizonSec)
+                    }
+                    .forEach { match ->
+                        val key = listOfNotNull(
+                            match.matchId.takeIf { it > 0 }?.toString(),
+                            match.radiantName,
+                            match.direName,
+                            match.startTime?.toString(),
+                        ).joinToString("|")
+                        byId.putIfAbsent(
+                            key,
+                            match.copy(
+                                leagueName = match.leagueName ?: tournament.name,
+                                lifecycle = MatchLifecycle.UPCOMING,
+                            ),
+                        )
+                    }
+            }
         }
-        enrichLogos(byId.values.sortedBy { it.startTime ?: Long.MAX_VALUE })
+        val list = byId.values.sortedBy { it.startTime ?: Long.MAX_VALUE }
+        cache.put(cacheKey, list, ser)
+        enrichLogos(list)
     }
 
     private suspend fun enrichLogos(matches: List<MatchSummary>): List<MatchSummary> {
@@ -843,9 +854,8 @@ class OpenDotaMatchRepository @Inject constructor(
                     .filter { it > 0 }
                     .distinct()
                 teamLogoCache.resolveMany(teamIds).forEach { (id, url) -> teamLogoHints[id] = url }
-                teamIds.take(40).map { id ->
+                teamIds.filter { it !in teamNameHints }.take(12).map { id ->
                     async {
-                        if (id in teamNameHints) return@async
                         runCatching { api.getTeam(id).name }.getOrNull()
                             ?.takeIf { it.isNotBlank() }
                             ?.let { teamNameHints.putIfAbsent(id, it) }
@@ -945,3 +955,7 @@ suspend fun <T> runCatchingApi(block: suspend () -> T): Result<T> = withContext(
 }
 
 class RateLimitException(cause: Throwable) : Exception("Rate limit", cause)
+
+/** OpenDota has no parsed payload yet (common for live / very fresh games). */
+class MatchUnavailableException(cause: Throwable? = null) :
+    Exception("Match unavailable", cause)

@@ -73,6 +73,9 @@
     <string name="error_generic">Что-то пошло не так</string>
     <string name="error_network">Ошибка сети. Проверьте подключение.</string>
     <string name="error_rate_limit">Лимит запросов. Попробуйте чуть позже.</string>
+    <string name="error_match_unavailable">Статистика матча ещё не готова. Попробуйте позже.</string>
+    <string name="show_scores">Показать счёт</string>
+    <string name="hide_scores">Скрыть счёт</string>
     <string name="empty_list">Пока пусто</string>
     <string name="loading">Загрузка…</string>
     <string name="prize_pool">Призовой фонд</string>

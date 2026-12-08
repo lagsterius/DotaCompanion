@@ -171,13 +171,17 @@ fun DotaAppNav(
                     TournamentDetailScreen(
                         onBack = { navController.popBackStack() },
                         onOpenTeam = { navController.navigate(Dest.TeamDetail.create(it)) },
-                        onOpenMatch = { navController.navigate(Dest.MatchDetail.create(it)) },
+                        onOpenMatch = { id ->
+                            if (id > 0L) navController.navigate(Dest.MatchDetail.create(id))
+                        },
                     )
                 }
                 composable(Dest.Live.route) {
                     LiveScreen(
                         onOpenMatch = { id ->
-                            if (id != null) navController.navigate(Dest.MatchDetail.create(id))
+                            if (id != null && id > 0L) {
+                                navController.navigate(Dest.MatchDetail.create(id))
+                            }
                         },
                         onOpenTeam = { navController.navigate(Dest.TeamDetail.create(it)) },
                     )

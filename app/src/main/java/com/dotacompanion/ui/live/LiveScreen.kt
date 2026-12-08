@@ -22,7 +22,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.TabRowDefaults
@@ -70,6 +73,8 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import javax.inject.Inject
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -89,6 +94,7 @@ data class MatchesUiState(
     val live: List<LiveGame> = emptyList(),
     val upcoming: List<MatchSummary> = emptyList(),
     val past: List<MatchSummary> = emptyList(),
+    val upcomingLoading: Boolean = false,
     val error: Throwable? = null,
 )
 
@@ -104,46 +110,59 @@ class LiveViewModel @Inject constructor(
 
     init {
         viewModelScope.launch {
+            // Fast path first: live + past only. Upcoming is heavy (LP tournament details).
+            refreshCore(silent = false, includePast = true)
             while (isActive) {
-                refresh(
+                delay(30_000)
+                refreshCore(
                     silent = _state.value.live.isNotEmpty() || _state.value.past.isNotEmpty(),
-                    includeUpcoming = true,
                     includePast = true,
                 )
-                delay(30_000)
             }
         }
     }
 
-    fun refresh(
-        silent: Boolean = false,
-        includeUpcoming: Boolean = true,
-        includePast: Boolean = true,
-    ) {
+    fun refresh() {
         viewModelScope.launch {
-            idleDataPrefetcher.trackBusy(true)
-            try {
-                if (!silent) _state.update { it.copy(loading = true, error = null) }
-                val now = System.currentTimeMillis()
-                val liveResult = matchRepository.getLiveGames()
-                val forceLists = !silent
-                val pastResult = if (includePast && (forceLists || now - lastPastAt > 60_000L)) {
-                    matchRepository.getRecentProMatches().also {
-                        if (it.isSuccess) lastPastAt = now
+            refreshCore(silent = false, includePast = true)
+            // Pull-to-refresh also refreshes upcoming if it was already loaded.
+            if (lastUpcomingAt > 0L || _state.value.upcoming.isNotEmpty()) {
+                loadUpcoming(force = true)
+            }
+        }
+    }
+
+    fun ensureUpcomingLoaded() {
+        viewModelScope.launch {
+            if (_state.value.upcoming.isNotEmpty() &&
+                System.currentTimeMillis() - lastUpcomingAt < 120_000L
+            ) {
+                return@launch
+            }
+            loadUpcoming(force = false)
+        }
+    }
+
+    private suspend fun refreshCore(silent: Boolean, includePast: Boolean) {
+        idleDataPrefetcher.trackBusy(true)
+        try {
+            if (!silent) _state.update { it.copy(loading = true, error = null) }
+            val now = System.currentTimeMillis()
+            coroutineScope {
+                val liveDeferred = async { matchRepository.getLiveGames() }
+                val pastDeferred = async {
+                    if (includePast && (!silent || now - lastPastAt > 60_000L)) {
+                        matchRepository.getRecentProMatches().also {
+                            if (it.isSuccess) lastPastAt = now
+                        }
+                    } else {
+                        Result.success(_state.value.past)
                     }
-                } else {
-                    Result.success(_state.value.past)
                 }
-                val upcomingResult = if (includeUpcoming && (forceLists || now - lastUpcomingAt > 120_000L)) {
-                    matchRepository.getUpcomingProMatches().also {
-                        if (it.isSuccess) lastUpcomingAt = now
-                    }
-                } else {
-                    Result.success(_state.value.upcoming)
-                }
+                val liveResult = liveDeferred.await()
+                val pastResult = pastDeferred.await()
                 val live = liveResult.getOrDefault(_state.value.live)
                 val past = pastResult.getOrDefault(_state.value.past)
-                val upcoming = upcomingResult.getOrDefault(_state.value.upcoming)
                 val error = liveResult.exceptionOrNull()
                     ?: pastResult.exceptionOrNull()?.takeIf { live.isEmpty() && past.isEmpty() }
                 _state.update {
@@ -151,13 +170,34 @@ class LiveViewModel @Inject constructor(
                         loading = false,
                         live = live,
                         past = past,
-                        upcoming = upcoming,
                         error = error,
                     )
                 }
-            } finally {
-                idleDataPrefetcher.trackBusy(false)
             }
+        } finally {
+            idleDataPrefetcher.trackBusy(false)
+        }
+    }
+
+    private suspend fun loadUpcoming(force: Boolean) {
+        val now = System.currentTimeMillis()
+        if (!force && now - lastUpcomingAt < 120_000L && _state.value.upcoming.isNotEmpty()) {
+            return
+        }
+        _state.update { it.copy(upcomingLoading = true) }
+        idleDataPrefetcher.trackBusy(true)
+        try {
+            val result = matchRepository.getUpcomingProMatches()
+            if (result.isSuccess) lastUpcomingAt = now
+            _state.update {
+                it.copy(
+                    upcomingLoading = false,
+                    upcoming = result.getOrDefault(it.upcoming),
+                )
+            }
+        } finally {
+            idleDataPrefetcher.trackBusy(false)
+            _state.update { it.copy(upcomingLoading = false) }
         }
     }
 }
@@ -174,9 +214,16 @@ fun LiveScreen(
     var tab by rememberSaveable { mutableIntStateOf(defaultLiveIndex) }
     var visualTab by rememberSaveable { mutableIntStateOf(defaultLiveIndex) }
     var pullRefreshing by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { viewModel.refresh() }
-    LaunchedEffect(state.loading) {
-        if (!state.loading) pullRefreshing = false
+    // Scores hidden by default for live / past.
+    var scoresVisible by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(state.loading, state.upcomingLoading) {
+        if (!state.loading && !state.upcomingLoading) pullRefreshing = false
+    }
+    LaunchedEffect(tab) {
+        if (tabs.getOrNull(tab) == MatchesTab.UPCOMING) {
+            viewModel.ensureUpcomingLoaded()
+        }
     }
 
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
@@ -220,6 +267,35 @@ fun LiveScreen(
             }
         }
 
+        val currentTab = tabs.getOrNull(visualTab)
+        if (currentTab == MatchesTab.LIVE || currentTab == MatchesTab.PAST) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.End,
+            ) {
+                Text(
+                    text = stringResource(
+                        if (scoresVisible) R.string.hide_scores else R.string.show_scores,
+                    ),
+                    color = DotaMuted,
+                    fontSize = 13.sp,
+                    modifier = Modifier.clickable { scoresVisible = !scoresVisible },
+                )
+                IconButton(onClick = { scoresVisible = !scoresVisible }) {
+                    Icon(
+                        imageVector = if (scoresVisible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                        contentDescription = stringResource(
+                            if (scoresVisible) R.string.hide_scores else R.string.show_scores,
+                        ),
+                        tint = DotaGold,
+                    )
+                }
+            }
+        }
+
         DotaPullRefresh(
             refreshing = pullRefreshing || (state.loading && hasAny(state)),
             onRefresh = {
@@ -242,19 +318,28 @@ fun LiveScreen(
                     when (tabs[page]) {
                         MatchesTab.PAST -> SummaryMatchesList(
                             matches = state.past,
+                            showScores = scoresVisible,
                             onOpenMatch = onOpenMatch,
                             onOpenTeam = onOpenTeam,
                         )
                         MatchesTab.LIVE -> LiveGamesList(
                             games = state.live,
+                            showScores = scoresVisible,
                             onOpenMatch = onOpenMatch,
                             onOpenTeam = onOpenTeam,
                         )
-                        MatchesTab.UPCOMING -> SummaryMatchesList(
-                            matches = state.upcoming,
-                            onOpenMatch = onOpenMatch,
-                            onOpenTeam = onOpenTeam,
-                        )
+                        MatchesTab.UPCOMING -> {
+                            if (state.upcomingLoading && state.upcoming.isEmpty()) {
+                                LoadingBox()
+                            } else {
+                                SummaryMatchesList(
+                                    matches = state.upcoming,
+                                    showScores = false,
+                                    onOpenMatch = onOpenMatch,
+                                    onOpenTeam = onOpenTeam,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -268,6 +353,7 @@ private fun hasAny(state: MatchesUiState): Boolean =
 @Composable
 private fun LiveGamesList(
     games: List<LiveGame>,
+    showScores: Boolean,
     onOpenMatch: (Long?) -> Unit,
     onOpenTeam: (Long) -> Unit,
 ) {
@@ -281,9 +367,11 @@ private fun LiveGamesList(
         modifier = Modifier.fillMaxSize(),
     ) {
         items(games, key = { it.matchId ?: it.hashCode().toLong() }) { game ->
+            val canOpen = (game.matchId ?: 0L) > 0L
             LiveMatchCard(
                 game = game,
-                onClick = { onOpenMatch(game.matchId) },
+                showScores = showScores,
+                onClick = { if (canOpen) onOpenMatch(game.matchId) },
                 onOpenTeam = onOpenTeam,
             )
         }
@@ -293,6 +381,7 @@ private fun LiveGamesList(
 @Composable
 private fun SummaryMatchesList(
     matches: List<MatchSummary>,
+    showScores: Boolean,
     onOpenMatch: (Long?) -> Unit,
     onOpenTeam: (Long) -> Unit,
 ) {
@@ -318,6 +407,7 @@ private fun SummaryMatchesList(
             SummaryMatchCard(
                 match = match,
                 timeLabel = match.startTime?.let { timeFmt.format(Date(it * 1000)) },
+                showScores = showScores,
                 onClick = { if (match.matchId > 0) onOpenMatch(match.matchId) },
                 onOpenTeam = onOpenTeam,
             )
@@ -328,9 +418,11 @@ private fun SummaryMatchesList(
 @Composable
 private fun LiveMatchCard(
     game: LiveGame,
+    showScores: Boolean,
     onClick: () -> Unit,
     onOpenTeam: (Long) -> Unit,
 ) {
+    val canOpen = (game.matchId ?: 0L) > 0L
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -338,7 +430,7 @@ private fun LiveMatchCard(
             .clip(RectangleShape)
             .background(LiveCardBg)
             .border(1.dp, com.dotacompanion.ui.theme.DotaHairline, RectangleShape)
-            .clickable(onClick = onClick),
+            .then(if (canOpen) Modifier.clickable(onClick = onClick) else Modifier),
     ) {
         Column(
             modifier = Modifier
@@ -375,6 +467,7 @@ private fun LiveMatchCard(
                 name = game.radiantTeamName ?: stringResource(R.string.radiant),
                 logoUrl = game.radiantLogoUrl,
                 score = game.seriesRadiantWins ?: game.radiantScore,
+                showScore = showScores,
                 onClick = { game.radiantTeamId?.let(onOpenTeam) },
             )
             Spacer(Modifier.height(8.dp))
@@ -382,23 +475,26 @@ private fun LiveMatchCard(
                 name = game.direTeamName ?: stringResource(R.string.dire),
                 logoUrl = game.direLogoUrl,
                 score = game.seriesDireWins ?: game.direScore,
+                showScore = showScores,
                 onClick = { game.direTeamId?.let(onOpenTeam) },
             )
         }
 
-        Box(
-            modifier = Modifier
-                .width(44.dp)
-                .fillMaxHeight()
-                .background(LiveCardSide),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                contentDescription = null,
-                tint = DotaMuted,
-                modifier = Modifier.size(28.dp),
-            )
+        if (canOpen) {
+            Box(
+                modifier = Modifier
+                    .width(44.dp)
+                    .fillMaxHeight()
+                    .background(LiveCardSide),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = DotaMuted,
+                    modifier = Modifier.size(28.dp),
+                )
+            }
         }
     }
 }
@@ -407,10 +503,12 @@ private fun LiveMatchCard(
 private fun SummaryMatchCard(
     match: MatchSummary,
     timeLabel: String?,
+    showScores: Boolean,
     onClick: () -> Unit,
     onOpenTeam: (Long) -> Unit,
 ) {
     val clickable = match.matchId > 0
+    val isUpcoming = match.lifecycle == MatchLifecycle.UPCOMING
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -457,6 +555,7 @@ private fun SummaryMatchCard(
                 name = match.radiantName ?: stringResource(R.string.radiant),
                 logoUrl = match.radiantLogoUrl,
                 score = match.seriesRadiantWins ?: match.radiantScore ?: 0,
+                showScore = showScores && !isUpcoming,
                 onClick = { match.radiantTeamId?.let(onOpenTeam) },
             )
             Spacer(Modifier.height(8.dp))
@@ -464,6 +563,7 @@ private fun SummaryMatchCard(
                 name = match.direName ?: stringResource(R.string.dire),
                 logoUrl = match.direLogoUrl,
                 score = match.seriesDireWins ?: match.direScore ?: 0,
+                showScore = showScores && !isUpcoming,
                 onClick = { match.direTeamId?.let(onOpenTeam) },
             )
         }
@@ -480,6 +580,7 @@ private fun TeamScoreRow(
     name: String,
     logoUrl: String?,
     score: Int,
+    showScore: Boolean,
     onClick: () -> Unit,
 ) {
     Row(
@@ -520,8 +621,8 @@ private fun TeamScoreRow(
             modifier = Modifier.weight(1f),
         )
         Text(
-            text = score.toString(),
-            color = Color.White,
+            text = if (showScore) score.toString() else "•",
+            color = if (showScore) Color.White else DotaMuted,
             fontWeight = FontWeight.Bold,
             fontSize = 18.sp,
         )
