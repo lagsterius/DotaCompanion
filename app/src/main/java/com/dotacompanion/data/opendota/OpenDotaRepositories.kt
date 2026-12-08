@@ -1,6 +1,5 @@
 package com.dotacompanion.data.opendota
 
-import com.dotacompanion.data.liquipedia.LiquipediaWikiEnricher
 import com.dotacompanion.data.local.ApiCacheStore
 import com.dotacompanion.data.local.CacheTtl
 import com.dotacompanion.domain.model.DataSource
@@ -45,7 +44,14 @@ class OpenDotaTournamentRepository @Inject constructor(
             val lookback = pastLookbackDays.coerceIn(7, 180)
             val cacheKey = "tournaments:od:${status.name}:$lookback"
             cache.getOrFetch(cacheKey, CacheTtl.TOURNAMENTS_MS, ListSerializer(Tournament.serializer())) {
+                // OpenDota has no fixture calendar — UPCOMING tournaments stay empty by design.
+                if (status == TournamentStatus.UPCOMING) {
+                    return@getOrFetch emptyList()
+                }
                 val matches = api.getProMatches()
+                val liveLeagueIds = runCatching {
+                    api.getLive().mapNotNull { it.leagueId?.takeIf { id -> id > 0 } }.toSet()
+                }.getOrDefault(emptySet())
                 val now = System.currentTimeMillis() / 1000
                 val lookbackHours = lookback * 24.0
                 val byLeague = matches
@@ -58,13 +64,13 @@ class OpenDotaTournamentRepository @Inject constructor(
                     val latestStart = latest?.startTime ?: 0L
                     val ageHours = (now - latestStart) / 3600.0
                     val derivedStatus = when {
-                        ageHours <= 36 -> TournamentStatus.RUNNING
+                        leagueId in liveLeagueIds || ageHours <= 48 -> TournamentStatus.RUNNING
                         ageHours <= lookbackHours -> TournamentStatus.PAST
                         else -> TournamentStatus.UNKNOWN
                     }
                     Tournament(
                         id = leagueId.toString(),
-                        name = latest?.leagueName ?: "League $leagueId",
+                        name = latest?.leagueName?.trim().orEmpty().ifBlank { "League $leagueId" },
                         status = derivedStatus,
                         tier = "professional",
                         startDate = oldest?.startTime?.let { formatEpoch(it) },
@@ -80,13 +86,10 @@ class OpenDotaTournamentRepository @Inject constructor(
                         val running = tournaments.filter { it.status == TournamentStatus.RUNNING }
                         running.ifEmpty { tournaments.take(15) }
                     }
-                    TournamentStatus.UPCOMING -> {
-                        tournaments.take(20).map { it.copy(status = TournamentStatus.UPCOMING) }
-                    }
+                    TournamentStatus.UPCOMING -> emptyList()
                     TournamentStatus.PAST -> {
                         val past = tournaments.filter { it.status == TournamentStatus.PAST }
                         past.ifEmpty {
-                            // proMatches window is shallow: surface cooler leagues as past
                             tournaments
                                 .filter { it.status == TournamentStatus.RUNNING }
                                 .sortedByDescending { it.endDate ?: it.startDate ?: "" }
@@ -281,53 +284,34 @@ class OpenDotaTournamentRepository @Inject constructor(
     }
 }
 
+/**
+ * Single primary source for tournaments: OpenDota leagues + proMatches + live.
+ * Liquipedia paths are intentionally unused (fragile / empty in production).
+ */
 @Singleton
 class CompositeTournamentRepository @Inject constructor(
     private val openDota: OpenDotaTournamentRepository,
-    private val liquipedia: com.dotacompanion.data.liquipedia.LiquipediaTournamentDataSource,
-    private val wikiList: com.dotacompanion.data.liquipedia.LiquipediaWikiTournamentList,
-    private val wikiEnricher: LiquipediaWikiEnricher,
     private val preferences: com.dotacompanion.domain.repository.PreferencesRepository,
     private val cache: ApiCacheStore,
 ) : TournamentRepository {
     private val listedById = java.util.concurrent.ConcurrentHashMap<String, Tournament>()
 
-    override fun isUsingLiquipedia(): Boolean = true
+    override fun isUsingLiquipedia(): Boolean = false
 
     override suspend fun getTournaments(status: TournamentStatus): Result<List<Tournament>> {
         val lookback = preferences.pastTournamentsDays.first()
-        val cacheKey = "tournaments:v2:${status.name}:$lookback"
+        val cacheKey = "tournaments:od-primary:v1:${status.name}:$lookback"
         val listTtl = if (status == TournamentStatus.PAST) CacheTtl.IMMUTABLE_MS else CacheTtl.TOURNAMENTS_MS
         cache.getFresh(cacheKey, listTtl, ListSerializer(Tournament.serializer()))
-            ?.takeIf { it.isNotEmpty() }
+            ?.takeIf { it.isNotEmpty() || status == TournamentStatus.UPCOMING }
             ?.let {
                 rememberListed(it)
                 return Result.success(it)
             }
 
-        if (liquipedia.isAvailable()) {
-            val lp = liquipedia.getTournaments(status, lookback)
-            if (lp.isSuccess && lp.getOrNull().orEmpty().isNotEmpty()) {
-                lp.getOrNull()?.let {
-                    rememberListed(it)
-                    cache.put(cacheKey, it, ListSerializer(Tournament.serializer()))
-                }
-                return lp
-            }
-        }
-        val wiki = wikiList.getTournaments(status, lookback)
-        if (wiki.isSuccess && wiki.getOrNull().orEmpty().isNotEmpty()) {
-            wiki.getOrNull()?.let {
-                rememberListed(it)
-                cache.put(cacheKey, it, ListSerializer(Tournament.serializer()))
-            }
-            return wiki
-        }
         return openDota.getLeaguesAsTournaments(status, lookback).onSuccess { list ->
-            if (list.isNotEmpty()) {
-                rememberListed(list)
-                cache.put(cacheKey, list, ListSerializer(Tournament.serializer()))
-            }
+            rememberListed(list)
+            cache.put(cacheKey, list, ListSerializer(Tournament.serializer()))
         }
     }
 
@@ -338,10 +322,8 @@ class CompositeTournamentRepository @Inject constructor(
             .replace("::", "/")
             .replace('+', ' ')
             .trim()
-        val seed = findListed(pageId)
-        val cacheKey = "tournament_detail:v9:$pageId"
+        val cacheKey = "tournament_detail:od-primary:v1:$pageId"
         val detailSer = TournamentDetails.serializer()
-        // Past/rich details stay forever; live/upcoming require schedule content in cache.
         runCatching {
             val stale = cache.getStale(cacheKey, detailSer)
             when {
@@ -353,50 +335,22 @@ class CompositeTournamentRepository @Inject constructor(
         }.getOrNull()?.let {
             return Result.success(it)
         }
-        if (liquipedia.isAvailable() && !pageId.all { it.isDigit() }) {
-            val lp = liquipedia.getTournamentDetails(pageId).getOrNull()
-            if (lp != null && hasRichDetails(lp)) {
-                runCatching { cache.put(cacheKey, lp, detailSer) }
-                return Result.success(lp)
-            }
-            // Sparse LPDB row → fall through to free wiki parse (keep LP meta as seed).
-            if (lp != null && seed == null) {
-                // Prefer LPDB tournament meta when list seed is missing.
-                return runCatching {
-                    wikiEnricher.enrich(lp)
-                }.recoverCatching {
-                    lp
-                }.onSuccess { details ->
-                    if (hasRichDetails(details) || (hasUsefulDetails(details) && isPastTournament(details))) {
-                        runCatching { cache.put(cacheKey, details, detailSer) }
-                    }
-                }
-            }
-        }
+
+        // OpenDota league ids are numeric. Non-numeric leftovers (old LP nav) → not found.
         if (!pageId.all { it.isDigit() }) {
-            return runCatching {
-                wikiEnricher.detailsForPage(pageId, seed)
-            }.recoverCatching {
-                cache.getStale(cacheKey, detailSer)?.takeIf { hasUsefulDetails(it) }
-                    ?: TournamentDetails(
-                        tournament = (seed ?: Tournament(
-                            id = pageId,
-                            name = pageId.replace('/', ' ').replace('_', ' '),
-                            status = TournamentStatus.UNKNOWN,
-                            liquipediaUrl = "https://liquipedia.net/dota2/${pageId.replace(' ', '_')}",
-                            source = DataSource.LIQUIPEDIA,
-                        )).copy(source = DataSource.LIQUIPEDIA),
-                    )
-            }.onSuccess { details ->
-                // Avoid caching meta-only RUNNING details — they starve upcoming feeds.
-                if (hasRichDetails(details) || (hasUsefulDetails(details) && isPastTournament(details))) {
-                    runCatching { cache.put(cacheKey, details, detailSer) }
-                }
-            }
+            val seed = listedById[pageId]
+            return Result.failure(
+                IllegalArgumentException(
+                    seed?.name?.let { "OpenDota league id required for $it" }
+                        ?: "OpenDota league id required",
+                ),
+            )
         }
-        val od = openDota.getLeagueDetails(pageId)
-        return od.mapCatching { details ->
-            wikiEnricher.enrich(details).also { cache.put(cacheKey, it, detailSer) }
+
+        return openDota.getLeagueDetails(pageId).onSuccess { details ->
+            if (hasRichDetails(details) || isPastTournament(details)) {
+                runCatching { cache.put(cacheKey, details, detailSer) }
+            }
         }.recoverCatching { e ->
             cache.getStale(cacheKey, detailSer) ?: throw e
         }
@@ -404,25 +358,6 @@ class CompositeTournamentRepository @Inject constructor(
 
     private fun rememberListed(list: List<Tournament>) {
         list.forEach { listedById[it.id] = it }
-    }
-
-    private fun findListed(pageId: String): Tournament? {
-        listedById[pageId]?.let { return it }
-        listedById[pageId.replace(' ', '_')]?.let { return it }
-        listedById[pageId.replace('_', ' ')]?.let { return it }
-        return listedById.entries.firstOrNull { (key, _) ->
-            key.replace('_', ' ').equals(pageId.replace('_', ' '), ignoreCase = true)
-        }?.value
-    }
-
-    private fun hasUsefulDetails(d: TournamentDetails): Boolean {
-        val t = d.tournament
-        return hasRichDetails(d) ||
-            !t.description.isNullOrBlank() ||
-            !t.prizePool.isNullOrBlank() ||
-            !t.startDate.isNullOrBlank() ||
-            !t.tier.isNullOrBlank() ||
-            !t.format.isNullOrBlank()
     }
 
     private fun hasRichDetails(d: TournamentDetails): Boolean =
@@ -677,23 +612,20 @@ class OpenDotaMatchRepository @Inject constructor(
     }
 
     override suspend fun getUpcomingProMatches(): Result<List<MatchSummary>> = runCatchingApi {
-        val cacheKey = "upcoming_matches:v3"
+        val cacheKey = "upcoming_matches:od-primary:v1"
         val ser = ListSerializer(MatchSummary.serializer())
         cache.getFresh(cacheKey, CacheTtl.TOURNAMENT_DETAIL_MS, ser)?.let {
             return@runCatchingApi enrichLogos(it)
         }
         val nowSec = System.currentTimeMillis() / 1000
         val horizonSec = 14L * 24 * 60 * 60
-        // Keep Liquipedia fan-out small — detail pages are expensive (wikitext + HTML).
+        // OpenDota-only: unfinished / not-yet-started maps from active leagues.
         val running = tournamentRepository.getTournaments(TournamentStatus.RUNNING)
             .getOrDefault(emptyList())
-            .take(4)
-        val upcomingTournaments = tournamentRepository.getTournaments(TournamentStatus.UPCOMING)
-            .getOrDefault(emptyList())
-            .take(3)
+            .take(6)
         val byId = LinkedHashMap<String, MatchSummary>()
         coroutineScope {
-            (running + upcomingTournaments).map { tournament ->
+            running.map { tournament ->
                 async {
                     tournament to tournamentRepository.getTournamentDetails(tournament.id).getOrNull()
                 }
@@ -702,11 +634,7 @@ class OpenDotaMatchRepository @Inject constructor(
                 details ?: return@forEach
                 details.matches
                     .filter { match ->
-                        when (match.lifecycle) {
-                            MatchLifecycle.UPCOMING -> true
-                            MatchLifecycle.PAST -> false
-                            MatchLifecycle.LIVE -> false
-                        } &&
+                        match.lifecycle == MatchLifecycle.UPCOMING &&
                             match.radiantName?.isNotBlank() == true &&
                             match.direName?.isNotBlank() == true &&
                             match.radiantWin == null

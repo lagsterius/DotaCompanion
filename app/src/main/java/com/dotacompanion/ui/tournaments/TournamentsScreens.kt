@@ -46,7 +46,6 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dotacompanion.R
-import com.dotacompanion.domain.model.DataSource
 import com.dotacompanion.domain.model.MatchLifecycle
 import com.dotacompanion.domain.model.MatchSummary
 import com.dotacompanion.domain.model.Tournament
@@ -58,7 +57,6 @@ import com.dotacompanion.ui.components.ErrorBox
 import com.dotacompanion.ui.components.LoadingBox
 import com.dotacompanion.ui.components.MetaRow
 import com.dotacompanion.ui.components.SectionTitle
-import com.dotacompanion.ui.components.SourceBadge
 import com.dotacompanion.ui.components.SwipeableTabs
 import com.dotacompanion.ui.components.ThumbAsyncImage
 import com.dotacompanion.ui.components.formatDuration
@@ -171,12 +169,6 @@ private fun TournamentRow(item: Tournament, onClick: () -> Unit) {
                 color = DotaCream,
                 modifier = Modifier.weight(1f),
             )
-            if (item.source == DataSource.LIQUIPEDIA) {
-                SourceBadge(
-                    label = stringResource(R.string.source_liquipedia),
-                    color = Color(0xFF0E7490),
-                )
-            }
         }
         Spacer(Modifier.height(6.dp))
         if (!item.tier.isNullOrBlank()) {
@@ -282,15 +274,6 @@ fun TournamentDetailScreen(
                                 Text(it, color = DotaMuted, style = MaterialTheme.typography.bodyMedium)
                             }
                             d.bracketNote?.let { Text(it, color = DotaMuted) }
-                            if (d.tournament.source == DataSource.LIQUIPEDIA ||
-                                !d.tournament.liquipediaUrl.isNullOrBlank()
-                            ) {
-                                Text(
-                                    stringResource(R.string.attribution_liquipedia),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = DotaMuted,
-                                )
-                            }
                         }
                     }
                     if (showGroup || showPlayoff) {
