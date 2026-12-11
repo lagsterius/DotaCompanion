@@ -32,6 +32,8 @@ import kotlinx.serialization.builtins.ListSerializer
 class OpenDotaTournamentRepository @Inject constructor(
     private val api: OpenDotaApi,
     private val cache: ApiCacheStore,
+    private val referenceCache: OpenDotaReferenceCache,
+    private val teamLogoCache: TeamLogoCache,
 ) {
     /**
      * Avoid /leagues (10k+ rows, often OOMs on device). Build tournament lists from /proMatches.
@@ -117,20 +119,102 @@ class OpenDotaTournamentRepository @Inject constructor(
                 }
             }
             val teams = async { runCatching { api.getLeagueTeams(leagueId) }.getOrDefault(emptyList()) }
+            val proTeamsDeferred = async { runCatching { referenceCache.getProTeams() }.getOrDefault(emptyList()) }
             val live = async {
                 runCatching { api.getLive() }.getOrDefault(emptyList())
                     .filter { it.leagueId == leagueId }
             }
             val l = league.await()
-            val matchList = matches.await()
+            val rawMatchList = matches.await()
+            val leagueTeams = teams.await()
+            val proTeams = proTeamsDeferred.await()
             val liveGames = live.await()
             val now = System.currentTimeMillis() / 1000
             val liveIds = liveGames.mapNotNull { it.matchId }.toSet()
 
+            // Hydrate team names & logos from proTeams + /leagues/{id}/teams + /teams/{id} fallback,
+            // because OpenDota /leagues/{id}/matches often omits radiant_name / dire_name.
+            val teamNameById = mutableMapOf<Long, String>()
+            val teamLogoById = mutableMapOf<Long, String>()
+            proTeams.forEach { t ->
+                val tid = t.teamId?.takeIf { it > 0 } ?: return@forEach
+                t.name?.trim()?.takeIf { it.isNotBlank() }?.let { teamNameById[tid] = it }
+                t.logoUrl?.takeIf { it.startsWith("http", ignoreCase = true) }?.let { teamLogoById[tid] = it }
+            }
+            leagueTeams.forEach { t ->
+                val tid = t.teamId?.takeIf { it > 0 } ?: return@forEach
+                t.name?.trim()?.takeIf { it.isNotBlank() }?.let { teamNameById[tid] = it }
+                t.logoUrl?.takeIf { it.startsWith("http", ignoreCase = true) }?.let { teamLogoById[tid] = it }
+            }
+            rawMatchList.forEach { m ->
+                m.radiantTeamId?.takeIf { it > 0 }?.let { tid ->
+                    m.radiantName?.trim()?.takeIf { it.isNotBlank() }?.let { teamNameById.putIfAbsent(tid, it) }
+                }
+                m.direTeamId?.takeIf { it > 0 }?.let { tid ->
+                    m.direName?.trim()?.takeIf { it.isNotBlank() }?.let { teamNameById.putIfAbsent(tid, it) }
+                }
+            }
+            liveGames.forEach { g ->
+                g.teamIdRadiant?.takeIf { it > 0 }?.let { tid ->
+                    g.teamNameRadiant?.trim()?.takeIf { it.isNotBlank() }?.let { teamNameById.putIfAbsent(tid, it) }
+                }
+                g.teamIdDire?.takeIf { it > 0 }?.let { tid ->
+                    g.teamNameDire?.trim()?.takeIf { it.isNotBlank() }?.let { teamNameById.putIfAbsent(tid, it) }
+                }
+            }
+
+            val allReferencedTeamIds = buildSet {
+                leagueTeams.mapNotNull { it.teamId?.takeIf { id -> id > 0 } }.forEach(::add)
+                rawMatchList.forEach { m ->
+                    m.radiantTeamId?.takeIf { it > 0 }?.let(::add)
+                    m.direTeamId?.takeIf { it > 0 }?.let(::add)
+                }
+                liveGames.forEach { g ->
+                    g.teamIdRadiant?.takeIf { it > 0 }?.let(::add)
+                    g.teamIdDire?.takeIf { it > 0 }?.let(::add)
+                }
+            }
+
+            val missingNames = allReferencedTeamIds.filter { it !in teamNameById }.take(16)
+            if (missingNames.isNotEmpty()) {
+                missingNames.map { tid ->
+                    async { tid to runCatching { api.getTeam(tid) }.getOrNull() }
+                }.forEach { deferred ->
+                    val (tid, dto) = deferred.await()
+                    dto?.name?.trim()?.takeIf { it.isNotBlank() }?.let { teamNameById[tid] = it }
+                    dto?.logoUrl?.takeIf { it.startsWith("http", ignoreCase = true) }?.let { teamLogoById[tid] = it }
+                }
+            }
+
+            val missingLogos = allReferencedTeamIds.filter { it !in teamLogoById }.take(24)
+            if (missingLogos.isNotEmpty()) {
+                teamLogoCache.resolveMany(missingLogos).forEach { (tid, url) ->
+                    teamLogoById.putIfAbsent(tid, url)
+                }
+            }
+
+            val matchList = rawMatchList.map { m ->
+                val rId = m.radiantTeamId?.takeIf { it > 0 }
+                val dId = m.direTeamId?.takeIf { it > 0 }
+                m.copy(
+                    radiantName = m.radiantName?.trim()?.takeIf { it.isNotBlank() } ?: rId?.let { teamNameById[it] },
+                    direName = m.direName?.trim()?.takeIf { it.isNotBlank() } ?: dId?.let { teamNameById[it] },
+                )
+            }
+
+            fun resolveLogo(teamId: Long?, fallbackUgc: String? = null): String? =
+                teamId?.let { teamLogoById[it] } ?: teamLogoUrl(teamId, fallbackUgc)
+
             val past = matchList
                 .filter { (it.duration ?: 0) > 0 && (it.matchId ?: 0L) !in liveIds }
                 .sortedByDescending { it.startTime ?: 0L }
-                .map { it.toSummary(MatchLifecycle.PAST) }
+                .map { dto ->
+                    val summary = dto.toSummary(MatchLifecycle.PAST)
+                    summary.copy(
+                        radiantLogoUrl = resolveLogo(summary.radiantTeamId),
+                        direLogoUrl = resolveLogo(summary.direTeamId),
+                    )
+                }
 
             val upcomingFromOd = matchList
                 .filter {
@@ -139,19 +223,25 @@ class OpenDotaTournamentRepository @Inject constructor(
                         ((it.duration ?: 0) == 0 || (it.startTime ?: 0L) > now)
                 }
                 .sortedBy { it.startTime ?: Long.MAX_VALUE }
-                .map { it.toSummary(MatchLifecycle.UPCOMING) }
+                .map { dto ->
+                    val summary = dto.toSummary(MatchLifecycle.UPCOMING)
+                    summary.copy(
+                        radiantLogoUrl = resolveLogo(summary.radiantTeamId),
+                        direLogoUrl = resolveLogo(summary.direTeamId),
+                    )
+                }
 
             val liveSummaries = liveGames.map { g ->
                 val radiantId = g.teamIdRadiant?.takeIf { it > 0 }
                 val direId = g.teamIdDire?.takeIf { it > 0 }
                 MatchSummary(
                     matchId = g.matchId ?: 0L,
-                    radiantName = g.teamNameRadiant,
-                    direName = g.teamNameDire,
+                    radiantName = g.teamNameRadiant?.takeIf { it.isNotBlank() } ?: radiantId?.let { teamNameById[it] },
+                    direName = g.teamNameDire?.takeIf { it.isNotBlank() } ?: direId?.let { teamNameById[it] },
                     radiantTeamId = radiantId,
                     direTeamId = direId,
-                    radiantLogoUrl = teamLogoUrl(radiantId, g.teamLogoRadiant),
-                    direLogoUrl = teamLogoUrl(direId, g.teamLogoDire),
+                    radiantLogoUrl = resolveLogo(radiantId, g.teamLogoRadiant),
+                    direLogoUrl = resolveLogo(direId, g.teamLogoDire),
                     radiantScore = g.radiantScore,
                     direScore = g.direScore,
                     duration = g.gameTime,
@@ -168,35 +258,37 @@ class OpenDotaTournamentRepository @Inject constructor(
                 else -> TournamentStatus.PAST
             }
 
-            val teamSummaries = teams.await().map { it.toSummary() }.ifEmpty {
+            val teamSummaries = leagueTeams.map { it.toSummary() }.ifEmpty {
                 matchList.flatMap {
                     listOfNotNull(
-                        it.radiantTeamId?.let { tid ->
+                        it.radiantTeamId?.takeIf { tid -> tid > 0 }?.let { tid ->
                             TeamSummary(
                                 id = tid,
-                                name = it.radiantName ?: "Team $tid",
-                                logoUrl = teamLogoUrl(tid, null),
+                                name = it.radiantName ?: teamNameById[tid] ?: "Team $tid",
+                                logoUrl = resolveLogo(tid),
                             )
                         },
-                        it.direTeamId?.let { tid ->
+                        it.direTeamId?.takeIf { tid -> tid > 0 }?.let { tid ->
                             TeamSummary(
                                 id = tid,
-                                name = it.direName ?: "Team $tid",
-                                logoUrl = teamLogoUrl(tid, null),
+                                name = it.direName ?: teamNameById[tid] ?: "Team $tid",
+                                logoUrl = resolveLogo(tid),
                             )
                         },
                     )
                 }.distinctBy { it.id }
             }.map { team ->
-                if (team.logoUrl.isNullOrBlank() && team.id != 0L) {
-                    team.copy(logoUrl = teamLogoUrl(team.id, null))
-                } else {
-                    team
-                }
+                val resolvedLogo = teamLogoById[team.id]
+                    ?: team.logoUrl?.takeIf { it.isNotBlank() }
+                    ?: teamLogoUrl(team.id, null)
+                val resolvedName = team.name.takeIf { it.isNotBlank() && !it.startsWith("Team ") }
+                    ?: teamNameById[team.id]
+                    ?: team.name
+                team.copy(name = resolvedName, logoUrl = resolvedLogo)
             }
 
-            val standings = buildStandings(past)
-            val bracket = BracketBuilder.fromLeagueMatches(matchList)
+            val standings = buildStandings(past, teamLogoById)
+            val bracket = BracketBuilder.fromLeagueMatches(matchList, teamLogoById)
 
             val baseTournament = l?.toTournament(derivedStatus)
                 ?: Tournament(
@@ -222,36 +314,64 @@ class OpenDotaTournamentRepository @Inject constructor(
         }
     }
 
-    private fun buildStandings(past: List<MatchSummary>): List<StandingRow> {
-        data class Rec(var wins: Int = 0, var losses: Int = 0)
+    private fun buildStandings(
+        past: List<MatchSummary>,
+        teamLogoById: Map<Long, String> = emptyMap(),
+    ): List<StandingRow> {
+        data class Rec(
+            var teamId: Long? = null,
+            var name: String,
+            var logoUrl: String? = null,
+            var wins: Int = 0,
+            var losses: Int = 0,
+        )
         val table = linkedMapOf<String, Rec>()
+        fun upsertTeam(id: Long?, name: String?, logo: String?): Rec? {
+            val cleanId = id?.takeIf { it > 0 }
+            val cleanName = name?.trim()?.takeIf { it.isNotBlank() }
+                ?: cleanId?.let { "Team $it" }
+                ?: return null
+            val key = cleanId?.let { "id:$it" } ?: "name:${cleanName.lowercase(java.util.Locale.US)}"
+            return table.getOrPut(key) {
+                Rec(
+                    teamId = cleanId,
+                    name = cleanName,
+                    logoUrl = cleanId?.let { teamLogoById[it] } ?: logo ?: teamLogoUrl(cleanId, null),
+                )
+            }.also { rec ->
+                if (rec.teamId == null && cleanId != null) rec.teamId = cleanId
+                if (rec.logoUrl.isNullOrBlank()) {
+                    rec.logoUrl = cleanId?.let { teamLogoById[it] } ?: logo ?: teamLogoUrl(cleanId, null)
+                }
+            }
+        }
         past.forEach { m ->
-            val a = m.radiantName ?: return@forEach
-            val b = m.direName ?: return@forEach
-            table.getOrPut(a) { Rec() }
-            table.getOrPut(b) { Rec() }
+            val a = upsertTeam(m.radiantTeamId, m.radiantName, m.radiantLogoUrl) ?: return@forEach
+            val b = upsertTeam(m.direTeamId, m.direName, m.direLogoUrl) ?: return@forEach
             when (m.radiantWin) {
                 true -> {
-                    table.getValue(a).wins++
-                    table.getValue(b).losses++
+                    a.wins++
+                    b.losses++
                 }
                 false -> {
-                    table.getValue(b).wins++
-                    table.getValue(a).losses++
+                    b.wins++
+                    a.losses++
                 }
                 null -> Unit
             }
         }
-        val rows = table.entries
+        val rows = table.values
             .sortedWith(
-                compareByDescending<Map.Entry<String, Rec>> { it.value.wins }
-                    .thenBy { it.value.losses },
+                compareByDescending<Rec> { it.wins }
+                    .thenBy { it.losses },
             )
-            .mapIndexed { index, (name, rec) ->
+            .mapIndexed { index, rec ->
                 val played = rec.wins + rec.losses
                 StandingRow(
                     place = (index + 1).toString(),
-                    teamName = name,
+                    teamName = rec.name,
+                    teamId = rec.teamId?.toString(),
+                    logoUrl = rec.logoUrl,
                     matchesPlayed = played,
                     wins = rec.wins,
                     losses = rec.losses,
@@ -310,7 +430,7 @@ class CompositeTournamentRepository @Inject constructor(
             .replace("::", "/")
             .replace('+', ' ')
             .trim()
-        val cacheKey = "tournament_detail:od-primary:v1:$pageId"
+        val cacheKey = "tournament_detail:od-primary:v2:$pageId"
         val detailSer = TournamentDetails.serializer()
         runCatching {
             val stale = cache.getStale(cacheKey, detailSer)

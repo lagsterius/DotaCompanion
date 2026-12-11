@@ -51,6 +51,8 @@ data class BracketRound(
 @Serializable
 data class BracketMatch(
     val id: String,
+    val team1Id: Long? = null,
+    val team2Id: Long? = null,
     val team1Name: String? = null,
     val team2Name: String? = null,
     val team1LogoUrl: String? = null,

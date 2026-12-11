@@ -24,7 +24,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -66,7 +70,7 @@ private val BracketDateFormat = ThreadLocal.withInitial {
     SimpleDateFormat("dd.MM.yy 'в' HH:mm", Locale.getDefault())
 }
 
-enum class TournamentStageTab { GROUP, PLAYOFF }
+enum class TournamentStageTab { ALL, GROUP, PLAYOFF }
 
 @Composable
 fun TournamentStageTabs(
@@ -76,27 +80,29 @@ fun TournamentStageTabs(
     onSelect: (TournamentStageTab) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    if (!showGroup && !showPlayoff) return
+    if (!showGroup || !showPlayoff) return
     Row(
         modifier = modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        if (showGroup) {
-            StageChip(
-                label = stringResource(R.string.tournament_stage_group),
-                selected = selected == TournamentStageTab.GROUP,
-                onClick = { onSelect(TournamentStageTab.GROUP) },
-                modifier = Modifier.weight(1f),
-            )
-        }
-        if (showPlayoff) {
-            StageChip(
-                label = stringResource(R.string.tournament_stage_playoff),
-                selected = selected == TournamentStageTab.PLAYOFF,
-                onClick = { onSelect(TournamentStageTab.PLAYOFF) },
-                modifier = Modifier.weight(1f),
-            )
-        }
+        StageChip(
+            label = stringResource(R.string.tournament_stage_all),
+            selected = selected == TournamentStageTab.ALL,
+            onClick = { onSelect(TournamentStageTab.ALL) },
+            modifier = Modifier.weight(1f),
+        )
+        StageChip(
+            label = stringResource(R.string.tournament_stage_group),
+            selected = selected == TournamentStageTab.GROUP,
+            onClick = { onSelect(TournamentStageTab.GROUP) },
+            modifier = Modifier.weight(1f),
+        )
+        StageChip(
+            label = stringResource(R.string.tournament_stage_playoff),
+            selected = selected == TournamentStageTab.PLAYOFF,
+            onClick = { onSelect(TournamentStageTab.PLAYOFF) },
+            modifier = Modifier.weight(1f),
+        )
     }
 }
 
@@ -136,7 +142,11 @@ fun GroupStageTable(
     standings: List<StandingRow>,
     onOpenTeam: (Long) -> Unit,
     modifier: Modifier = Modifier,
+    scoresVisible: Boolean = false,
 ) {
+    val displayRows = remember(standings, scoresVisible) {
+        if (scoresVisible) standings else standings.sortedBy { it.teamName.lowercase(Locale.US) }
+    }
     Column(modifier.fillMaxWidth()) {
         Row(
             Modifier
@@ -156,8 +166,8 @@ fun GroupStageTable(
             StatHeader(stringResource(R.string.stat_losses_short), 28.dp)
             StatHeader(stringResource(R.string.stat_points_short), 32.dp)
         }
-        standings.forEach { row ->
-            GroupStandingRow(row = row, onOpenTeam = onOpenTeam)
+        displayRows.forEach { row ->
+            GroupStandingRow(row = row, scoresVisible = scoresVisible, onOpenTeam = onOpenTeam)
         }
     }
 }
@@ -176,12 +186,17 @@ private fun StatHeader(text: String, width: Dp) {
 @Composable
 private fun GroupStandingRow(
     row: StandingRow,
+    scoresVisible: Boolean,
     onOpenTeam: (Long) -> Unit,
 ) {
-    val barColor = when (row.advancing) {
-        true -> DotaRadiant
-        false -> DotaDire
-        null -> Color.Transparent
+    val barColor = if (!scoresVisible) {
+        Color.Transparent
+    } else {
+        when (row.advancing) {
+            true -> DotaRadiant
+            false -> DotaDire
+            null -> Color.Transparent
+        }
     }
     val teamId = row.teamId?.toLongOrNull()?.takeIf { it > 0 }
     Row(
@@ -203,7 +218,7 @@ private fun GroupStandingRow(
                 .background(barColor),
         )
         Text(
-            row.place,
+            if (scoresVisible) row.place else "•",
             color = DotaCream,
             modifier = Modifier
                 .width(28.dp)
@@ -230,9 +245,9 @@ private fun GroupStandingRow(
             style = MaterialTheme.typography.bodyMedium,
         )
         StatCell(row.matchesPlayed?.toString() ?: "—", 28.dp)
-        StatCell(row.wins?.toString() ?: "—", 28.dp)
-        StatCell(row.losses?.toString() ?: "—", 28.dp)
-        StatCell(row.points ?: "—", 32.dp)
+        StatCell(if (scoresVisible) row.wins?.toString() ?: "—" else "•", 28.dp)
+        StatCell(if (scoresVisible) row.losses?.toString() ?: "—" else "•", 28.dp)
+        StatCell(if (scoresVisible) row.points ?: "—" else "•", 32.dp)
     }
 }
 
@@ -252,26 +267,36 @@ fun PlayoffBracketBoard(
     rounds: List<BracketRound>,
     onOpenMatch: (Long) -> Unit,
     modifier: Modifier = Modifier,
+    scoresVisible: Boolean = false,
 ) {
     if (rounds.isEmpty()) return
     val sections = remember(rounds) { groupBracketSections(rounds) }
     Column(
         modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(20.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         sections.forEach { section ->
             if (!section.title.isNullOrBlank()) {
                 Text(
-                    section.title,
+                    localizeRoundName(section.title),
                     color = DotaGold,
                     style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.padding(horizontal = 4.dp),
                 )
             }
-            ConnectedBracketRow(
-                rounds = section.rounds,
-                onOpenMatch = onOpenMatch,
-            )
+            if (isBinaryEliminationTree(section.rounds)) {
+                ConnectedBracketRow(
+                    rounds = section.rounds,
+                    scoresVisible = scoresVisible,
+                    onOpenMatch = onOpenMatch,
+                )
+            } else {
+                StagedBracketRow(
+                    rounds = section.rounds,
+                    scoresVisible = scoresVisible,
+                    onOpenMatch = onOpenMatch,
+                )
+            }
         }
     }
 }
@@ -289,25 +314,175 @@ private fun groupBracketSections(rounds: List<BracketRound>): List<BracketSectio
     return buildList {
         when {
             upper.isNotEmpty() || lower.isNotEmpty() -> {
-                if (upper.isNotEmpty()) add(BracketSectionUi(null, upper))
-                if (lower.isNotEmpty()) add(BracketSectionUi(null, lower))
+                if (upper.isNotEmpty()) add(BracketSectionUi("Upper Bracket", upper))
+                if (lower.isNotEmpty()) add(BracketSectionUi("Lower Bracket", lower))
                 if (grand.isNotEmpty()) add(BracketSectionUi(null, grand))
                 if (main.isNotEmpty()) add(BracketSectionUi(null, main))
             }
-            else -> add(BracketSectionUi(null, rounds))
+            else -> {
+                // Separate non-tree preliminary stages (e.g., Group Stage / Stage 1)
+                // from a trailing playoff elimination tree (e.g., Semifinals -> Final)
+                // so both stages render cleanly with their proper layout.
+                val splitIdx = rounds.indexOfFirst { it.lane == BracketLane.GRAND_FINAL }
+                if (splitIdx > 0 && !isBinaryEliminationTree(rounds)) {
+                    // Find where the trailing tree starts by walking backwards from Grand Final.
+                    var treeStart = splitIdx
+                    while (treeStart > 0) {
+                        val candidate = rounds.subList(treeStart - 1, rounds.size)
+                        if (isBinaryEliminationTree(candidate)) {
+                            treeStart--
+                        } else {
+                            break
+                        }
+                    }
+                    if (treeStart > 0) {
+                        add(BracketSectionUi(null, rounds.subList(0, treeStart)))
+                        add(BracketSectionUi("Playoffs", rounds.subList(treeStart, rounds.size)))
+                    } else {
+                        add(BracketSectionUi(null, rounds))
+                    }
+                } else {
+                    add(BracketSectionUi(null, rounds))
+                }
+            }
         }
     }.filter { it.rounds.isNotEmpty() }
 }
 
-private val MatchCardHeight = 78.dp
-private val MatchCardWidth = 168.dp
-private val RoundGap = 36.dp
+private fun isBinaryEliminationTree(rounds: List<BracketRound>): Boolean {
+    if (rounds.size < 2) return false
+    for (i in 0 until rounds.lastIndex) {
+        val cur = rounds[i].matches.size
+        val next = rounds[i + 1].matches.size
+        if (cur <= next || next > (cur + 1) / 2) return false
+    }
+    return true
+}
+
+private val MatchCardHeight = 84.dp
+private val MatchCardWidth = 204.dp
+private val RoundGap = 32.dp
 private val HeaderHeight = 28.dp
 private val DateHeight = 18.dp
 
 @Composable
+private fun StagedBracketRow(
+    rounds: List<BracketRound>,
+    scoresVisible: Boolean,
+    onOpenMatch: (Long) -> Unit,
+) {
+    var selectedStage by rememberSaveable(rounds.size) { mutableIntStateOf(-1) }
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (rounds.size > 1) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                StageFilterPill(
+                    label = stringResource(R.string.tournament_stage_all),
+                    selected = selectedStage == -1,
+                    onClick = { selectedStage = -1 },
+                )
+                rounds.forEachIndexed { idx, round ->
+                    StageFilterPill(
+                        label = localizeRoundName(round.name),
+                        selected = selectedStage == idx,
+                        onClick = { selectedStage = idx },
+                    )
+                }
+            }
+        }
+
+        val visibleRounds = if (selectedStage in rounds.indices) {
+            listOf(rounds[selectedStage])
+        } else {
+            rounds
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            visibleRounds.forEach { round ->
+                val cardWidth = if (visibleRounds.size == 1) 260.dp else MatchCardWidth
+                Column(
+                    modifier = Modifier.width(cardWidth),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        localizeRoundName(round.name),
+                        color = DotaGold,
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                    )
+                    round.matches.forEach { match ->
+                        Column {
+                            val dateStr = formatBracketDate(match.startTime)
+                            if (dateStr.isNotEmpty()) {
+                                Text(
+                                    dateStr,
+                                    color = DotaMuted,
+                                    fontSize = 11.sp,
+                                    modifier = Modifier
+                                        .height(DateHeight)
+                                        .padding(horizontal = 4.dp),
+                                    maxLines = 1,
+                                )
+                            }
+                            PlayoffMatchCard(
+                                match = match,
+                                scoresVisible = scoresVisible,
+                                onOpenMatch = onOpenMatch,
+                                width = cardWidth,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StageFilterPill(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(16.dp))
+            .background(if (selected) DotaGold.copy(alpha = 0.85f) else DotaButtonFill)
+            .border(
+                1.dp,
+                if (selected) DotaGold else DotaButtonBorder,
+                RoundedCornerShape(16.dp),
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+    ) {
+        Text(
+            label,
+            color = if (selected) Color(0xFF1A1208) else DotaCream,
+            style = MaterialTheme.typography.labelMedium.copy(
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            ),
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
 private fun ConnectedBracketRow(
     rounds: List<BracketRound>,
+    scoresVisible: Boolean,
     onOpenMatch: (Long) -> Unit,
 ) {
     if (rounds.isEmpty()) return
@@ -412,7 +587,12 @@ private fun ConnectedBracketRow(
                                     .padding(horizontal = 4.dp),
                                 maxLines = 1,
                             )
-                            PlayoffMatchCard(match = match, onOpenMatch = onOpenMatch)
+                            PlayoffMatchCard(
+                                match = match,
+                                scoresVisible = scoresVisible,
+                                hideAdvancingTeams = !scoresVisible && roundIndex > 0,
+                                onOpenMatch = onOpenMatch,
+                            )
                         }
                     }
                 }
@@ -426,8 +606,18 @@ private fun ConnectedBracketRow(
 
 @Composable
 private fun localizeRoundName(name: String): String {
-    val key = name.trim().lowercase(Locale.US)
+    val trimmed = name.trim()
+    val key = trimmed.lowercase(Locale.US)
+    val stageMatch = Regex("""^stage\s+(\d+)$""").matchEntire(key)
+    if (stageMatch != null) {
+        return stringResource(R.string.tournament_stage_numbered, stageMatch.groupValues[1])
+    }
     val res = when {
+        key == "group stage" -> R.string.tournament_stage_group
+        key == "playoffs" -> R.string.tournament_stage_playoff
+        key == "series" -> R.string.series
+        key == "upper bracket" -> R.string.round_upper_bracket
+        key == "lower bracket" -> R.string.round_lower_bracket
         key.contains("grand") && key.contains("final") -> R.string.round_grand_final
         key == "final" || key.endsWith(" final") && !key.contains("upper") && !key.contains("lower") ->
             R.string.round_final
@@ -436,10 +626,9 @@ private fun localizeRoundName(name: String): String {
         key.contains("semi") -> R.string.round_semifinals
         key.contains("quarter") -> R.string.round_quarterfinals
         key.contains("round of 16") || key == "1/8" -> R.string.round_of_16
-        Regex("""round\s+(\d+)""").matches(key) -> null
         else -> null
     }
-    return if (res != null) stringResource(res) else name
+    return if (res != null) stringResource(res) else trimmed
 }
 
 private fun formatBracketDate(epochSec: Long?): String {
@@ -450,12 +639,15 @@ private fun formatBracketDate(epochSec: Long?): String {
 @Composable
 private fun PlayoffMatchCard(
     match: BracketMatch,
+    scoresVisible: Boolean,
     onOpenMatch: (Long) -> Unit,
+    hideAdvancingTeams: Boolean = false,
+    width: Dp = MatchCardWidth,
 ) {
     val tbd = stringResource(R.string.tbd)
     Column(
         modifier = Modifier
-            .width(MatchCardWidth)
+            .width(width)
             .height(MatchCardHeight)
             .clip(RoundedCornerShape(6.dp))
             .background(Color(0xFF1A1F2A))
@@ -471,10 +663,10 @@ private fun PlayoffMatchCard(
         verticalArrangement = Arrangement.SpaceEvenly,
     ) {
         PlayoffTeamLine(
-            name = match.team1Name ?: tbd,
-            logoUrl = match.team1LogoUrl,
-            score = match.team1Score,
-            won = match.winner == 1,
+            name = if (hideAdvancingTeams) tbd else (match.team1Name ?: tbd),
+            logoUrl = if (hideAdvancingTeams) null else match.team1LogoUrl,
+            score = if (scoresVisible) match.team1Score else null,
+            won = scoresVisible && match.winner == 1,
         )
         Box(
             Modifier
@@ -483,10 +675,10 @@ private fun PlayoffMatchCard(
                 .background(DotaHairline.copy(alpha = 0.6f)),
         )
         PlayoffTeamLine(
-            name = match.team2Name ?: tbd,
-            logoUrl = match.team2LogoUrl,
-            score = match.team2Score,
-            won = match.winner == 2,
+            name = if (hideAdvancingTeams) tbd else (match.team2Name ?: tbd),
+            logoUrl = if (hideAdvancingTeams) null else match.team2LogoUrl,
+            score = if (scoresVisible) match.team2Score else null,
+            won = scoresVisible && match.winner == 2,
         )
     }
 }

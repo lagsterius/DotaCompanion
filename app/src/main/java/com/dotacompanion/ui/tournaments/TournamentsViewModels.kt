@@ -155,10 +155,8 @@ class TournamentDetailViewModel @Inject constructor(
                     round.copy(
                         matches = round.matches.map { bm ->
                             bm.copy(
-                                team1LogoUrl = bm.team1LogoUrl
-                                    ?: bm.team1Name?.trim()?.lowercase(Locale.US)?.let { logosByName[it] },
-                                team2LogoUrl = bm.team2LogoUrl
-                                    ?: bm.team2Name?.trim()?.lowercase(Locale.US)?.let { logosByName[it] },
+                                team1LogoUrl = resolveLogo(bm.team1Id, bm.team1Name, bm.team1LogoUrl),
+                                team2LogoUrl = resolveLogo(bm.team2Id, bm.team2Name, bm.team2LogoUrl),
                             )
                         },
                     )

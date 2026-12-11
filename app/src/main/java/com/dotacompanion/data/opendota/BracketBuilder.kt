@@ -14,20 +14,26 @@ import kotlin.math.pow
  */
 object BracketBuilder {
 
-    fun fromLeagueMatches(matches: List<LeagueMatchDto>): List<BracketRound> {
+    fun fromLeagueMatches(
+        matches: List<LeagueMatchDto>,
+        teamLogosById: Map<Long, String> = emptyMap(),
+    ): List<BracketRound> {
         val seriesGroups = matches
             .filter { (it.seriesId ?: 0L) > 0L }
             .groupBy { it.seriesId!! }
         if (seriesGroups.isEmpty()) {
-            return fromIndividualMatches(matches)
+            return fromIndividualMatches(matches, teamLogosById)
         }
 
         val seriesMatches = seriesGroups.map { (seriesId, games) ->
             val ordered = games.sortedBy { it.startTime ?: 0L }
             val first = ordered.first()
             val teamAId = first.radiantTeamId?.takeIf { it > 0 }
-            val teamA = first.radiantName
-            val teamB = first.direName
+            val teamBId = first.direTeamId?.takeIf { it > 0 }
+            val teamA = first.radiantName?.trim()?.takeIf { it.isNotBlank() }
+                ?: teamAId?.let { "Team $it" }
+            val teamB = first.direName?.trim()?.takeIf { it.isNotBlank() }
+                ?: teamBId?.let { "Team $it" }
             var scoreA = 0
             var scoreB = 0
             ordered.forEach { g ->
@@ -46,8 +52,12 @@ object BracketBuilder {
             }
             BracketMatch(
                 id = "series-$seriesId",
+                team1Id = teamAId,
+                team2Id = teamBId,
                 team1Name = teamA,
                 team2Name = teamB,
+                team1LogoUrl = teamAId?.let { teamLogosById[it] } ?: teamLogoUrl(teamAId, null),
+                team2LogoUrl = teamBId?.let { teamLogosById[it] } ?: teamLogoUrl(teamBId, null),
                 team1Score = scoreA.takeIf { ordered.any { it.radiantWin != null } },
                 team2Score = scoreB.takeIf { ordered.any { it.radiantWin != null } },
                 winner = when {
@@ -92,16 +102,29 @@ object BracketBuilder {
         return arrangeIntoRounds(slots)
     }
 
-    private fun fromIndividualMatches(matches: List<LeagueMatchDto>): List<BracketRound> {
+    private fun fromIndividualMatches(
+        matches: List<LeagueMatchDto>,
+        teamLogosById: Map<Long, String> = emptyMap(),
+    ): List<BracketRound> {
         val finished = matches
-            .filter { (it.duration ?: 0) > 0 && !it.radiantName.isNullOrBlank() && !it.direName.isNullOrBlank() }
+            .filter {
+                (it.duration ?: 0) > 0 &&
+                    (!it.radiantName.isNullOrBlank() || (it.radiantTeamId ?: 0L) > 0L) &&
+                    (!it.direName.isNullOrBlank() || (it.direTeamId ?: 0L) > 0L)
+            }
             .sortedBy { it.startTime ?: 0L }
         if (finished.size < 2) return emptyList()
         val slots = finished.map {
+            val rId = it.radiantTeamId?.takeIf { id -> id > 0 }
+            val dId = it.direTeamId?.takeIf { id -> id > 0 }
             BracketMatch(
                 id = "m-${it.matchId}",
-                team1Name = it.radiantName,
-                team2Name = it.direName,
+                team1Id = rId,
+                team2Id = dId,
+                team1Name = it.radiantName?.takeIf { n -> n.isNotBlank() } ?: rId?.let { id -> "Team $id" },
+                team2Name = it.direName?.takeIf { n -> n.isNotBlank() } ?: dId?.let { id -> "Team $id" },
+                team1LogoUrl = rId?.let { id -> teamLogosById[id] } ?: teamLogoUrl(rId, null),
+                team2LogoUrl = dId?.let { id -> teamLogosById[id] } ?: teamLogoUrl(dId, null),
                 team1Score = it.radiantScore,
                 team2Score = it.direScore,
                 winner = when (it.radiantWin) {
@@ -127,14 +150,35 @@ object BracketBuilder {
                 ),
             )
         }
-        // Only synthesize a single-elimination tree when the series count is playoff-sized
-        // and later series actually match winners from earlier rounds.
+        // Try building a pure single-elimination tree first (playoff-only tournaments).
         if (matches.size <= 15) {
             val tree = trySingleEliminationTree(matches)
             if (tree != null) return tree
         }
-        // OpenDota does not expose upper/lower/group metadata: preserve all real series chronologically
-        // without dropping matches or fabricating invalid pairings.
+        // Detect multi-stage tournaments by significant time breaks (>= 20h between stages).
+        val stages = splitIntoStagesByTimeGap(matches)
+        if (stages.size >= 2) {
+            return stages.flatMapIndexed { idx, stageMatches ->
+                val isLastStage = idx == stages.lastIndex
+                if (isLastStage && stageMatches.size in 2..15) {
+                    val playoffTree = trySingleEliminationTree(stageMatches)
+                    if (playoffTree != null) return@flatMapIndexed playoffTree
+                }
+                val stageName = when {
+                    isLastStage && stages.size == 2 -> "Playoffs"
+                    idx == 0 && stages.size == 2 -> "Group Stage"
+                    else -> "Stage ${idx + 1}"
+                }
+                listOf(
+                    BracketRound(
+                        name = stageName,
+                        matches = stageMatches,
+                        lane = BracketLane.MAIN,
+                    ),
+                )
+            }
+        }
+        // Single continuous multi-series stage (e.g. group stage or double-elim without LP metadata).
         return if (matches.size <= 8) {
             listOf(BracketRound(name = "Series", matches = matches, lane = BracketLane.MAIN))
         } else {
@@ -147,6 +191,25 @@ object BracketBuilder {
                 )
             }
         }
+    }
+
+    private fun splitIntoStagesByTimeGap(matches: List<BracketMatch>): List<List<BracketMatch>> {
+        val gapSec = 20L * 3600
+        val stages = mutableListOf<MutableList<BracketMatch>>()
+        var current = mutableListOf<BracketMatch>()
+        var lastTime: Long? = null
+        for (m in matches) {
+            val ts = m.startTime
+            if (current.isNotEmpty() && ts != null && lastTime != null && (ts - lastTime) >= gapSec) {
+                stages += current
+                current = mutableListOf()
+            }
+            current += m
+            if (ts != null) lastTime = ts
+        }
+        if (current.isNotEmpty()) stages += current
+        // Avoid noisy splits if fragments are tiny singletons unless there are exactly 2 phases.
+        return if (stages.size >= 2 && stages.all { it.size >= 2 }) stages else listOf(matches)
     }
 
     private fun trySingleEliminationTree(matches: List<BracketMatch>): List<BracketRound>? {

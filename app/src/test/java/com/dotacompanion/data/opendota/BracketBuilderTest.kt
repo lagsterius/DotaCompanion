@@ -115,4 +115,42 @@ class BracketBuilderTest {
         assertEquals(3, allMatches.size)
         assertTrue(allMatches.any { it.id == "series-203" })
     }
+
+    @Test
+    fun `multi-stage tournament splits group stage and playoff tree by time gap`() {
+        val day1 = 1_700_000_000L
+        val day3 = day1 + 48 * 3600L // 48h gap -> separate stage
+        val matches = listOf(
+            // Group Stage (day 1)
+            LeagueMatchDto(
+                matchId = 1, seriesId = 301, startTime = day1, duration = 1800,
+                radiantTeamId = 1, radiantName = "Team A", direTeamId = 2, direName = "Team B", radiantWin = true,
+            ),
+            LeagueMatchDto(
+                matchId = 2, seriesId = 302, startTime = day1 + 3600, duration = 1800,
+                radiantTeamId = 3, radiantName = "Team C", direTeamId = 4, direName = "Team D", radiantWin = true,
+            ),
+            // Playoffs (day 3): 2 semis + 1 final
+            LeagueMatchDto(
+                matchId = 3, seriesId = 303, startTime = day3, duration = 2000,
+                radiantTeamId = 1, radiantName = "Team A", direTeamId = 4, direName = "Team D", radiantWin = true,
+            ),
+            LeagueMatchDto(
+                matchId = 4, seriesId = 304, startTime = day3 + 3600, duration = 2000,
+                radiantTeamId = 3, radiantName = "Team C", direTeamId = 2, direName = "Team B", radiantWin = true,
+            ),
+            LeagueMatchDto(
+                matchId = 5, seriesId = 305, startTime = day3 + 7200, duration = 2200,
+                radiantTeamId = 1, radiantName = "Team A", direTeamId = 3, direName = "Team C", radiantWin = false,
+            ),
+        )
+        val logos = mapOf(1L to "https://cdn/a.png", 3L to "https://cdn/c.png")
+        val rounds = BracketBuilder.fromLeagueMatches(matches, logos)
+        assertEquals(3, rounds.size) // Group Stage, Semifinals, Final
+        assertEquals("Group Stage", rounds[0].name)
+        assertEquals("Semifinals", rounds[1].name)
+        assertEquals("Final", rounds[2].name)
+        assertEquals("https://cdn/a.png", rounds[2].matches.first().team1LogoUrl)
+        assertEquals("https://cdn/c.png", rounds[2].matches.first().team2LogoUrl)
+    }
 }

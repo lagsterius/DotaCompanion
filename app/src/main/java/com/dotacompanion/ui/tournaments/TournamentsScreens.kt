@@ -1,6 +1,8 @@
 package com.dotacompanion.ui.tournaments
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -16,6 +18,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -42,6 +46,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -200,18 +206,37 @@ fun TournamentDetailScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val favorite by viewModel.isFavorite.collectAsStateWithLifecycle()
     var pullRefreshing by remember { mutableStateOf(false) }
+    val details = state.details
+    var scoresVisible by rememberSaveable(details?.tournament?.id) {
+        mutableStateOf(false)
+    }
     LaunchedEffect(state.loading) {
         if (!state.loading) pullRefreshing = false
     }
     Column(Modifier.fillMaxSize()) {
         TopAppBar(
-            title = { Text(state.details?.tournament?.name ?: stringResource(R.string.nav_tournaments)) },
+            title = {
+                Text(
+                    details?.tournament?.name ?: stringResource(R.string.nav_tournaments),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            },
             navigationIcon = {
                 IconButton(onClick = onBack) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null, tint = DotaCream)
                 }
             },
             actions = {
+                IconButton(onClick = { scoresVisible = !scoresVisible }) {
+                    Icon(
+                        imageVector = if (scoresVisible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                        contentDescription = stringResource(
+                            if (scoresVisible) R.string.hide_scores else R.string.show_scores,
+                        ),
+                        tint = DotaGold,
+                    )
+                }
                 IconButton(onClick = viewModel::toggleFavorite) {
                     Icon(
                         if (favorite) Icons.Filled.Star else Icons.Outlined.StarOutline,
@@ -223,110 +248,235 @@ fun TournamentDetailScreen(
             colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
         )
         DotaPullRefresh(
-            refreshing = pullRefreshing || (state.loading && state.details != null),
+            refreshing = pullRefreshing || (state.loading && details != null),
             onRefresh = {
                 pullRefreshing = true
                 viewModel.refresh()
             },
             modifier = Modifier.weight(1f),
         ) {
-        when {
-            state.loading && state.details == null -> LoadingBox()
-            state.error != null && state.details == null ->
-                ErrorBox(state.error, onRetry = viewModel::refresh)
-            state.details == null -> EmptyBox()
-            else -> {
-                val d = state.details!!
-                val showGroup = d.standings.isNotEmpty()
-                val showPlayoff = d.bracket.isNotEmpty()
-                var stageOrdinal by rememberSaveable(d.tournament.id) {
-                    mutableIntStateOf(
-                        when {
-                            showPlayoff && !showGroup -> TournamentStageTab.PLAYOFF.ordinal
-                            else -> TournamentStageTab.GROUP.ordinal
-                        },
+            when {
+                state.loading && details == null -> LoadingBox()
+                state.error != null && details == null ->
+                    ErrorBox(state.error, onRetry = viewModel::refresh)
+                details == null -> EmptyBox()
+                else -> TournamentDetailContent(
+                    d = details,
+                    scoresVisible = scoresVisible,
+                    onOpenTeam = onOpenTeam,
+                    onOpenMatch = onOpenMatch,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TournamentDetailContent(
+    d: com.dotacompanion.domain.model.TournamentDetails,
+    scoresVisible: Boolean,
+    onOpenTeam: (Long) -> Unit,
+    onOpenMatch: (Long) -> Unit,
+) {
+    val showGroup = d.standings.isNotEmpty()
+    val showPlayoff = d.bracket.isNotEmpty()
+    var detailTab by rememberSaveable(d.tournament.id) { mutableIntStateOf(0) }
+    var visualDetailTab by rememberSaveable(d.tournament.id) { mutableIntStateOf(0) }
+    var stageOrdinal by rememberSaveable(d.tournament.id) {
+        mutableIntStateOf(
+            when {
+                showGroup && showPlayoff -> TournamentStageTab.ALL.ordinal
+                showPlayoff -> TournamentStageTab.PLAYOFF.ordinal
+                else -> TournamentStageTab.GROUP.ordinal
+            },
+        )
+    }
+    val stageTab = TournamentStageTab.entries.getOrElse(stageOrdinal) { TournamentStageTab.ALL }
+    val live = remember(d.matches) { d.matches.filter { it.lifecycle == MatchLifecycle.LIVE } }
+    val upcoming = remember(d.matches) { d.matches.filter { it.lifecycle == MatchLifecycle.UPCOMING } }
+    val past = remember(d.matches) { d.matches.filter { it.lifecycle == MatchLifecycle.PAST } }
+    val standingByTeamId = remember(d.standings) {
+        d.standings.mapNotNull { row ->
+            row.teamId?.toLongOrNull()?.let { it to row }
+        }.toMap()
+    }
+    val tabLabels = listOf(
+        R.string.bracket,
+        R.string.matches,
+        R.string.teams,
+    )
+    val safeTab = detailTab.coerceIn(0, tabLabels.lastIndex)
+    val indicatorTab = visualDetailTab.coerceIn(0, tabLabels.lastIndex)
+
+    Column(Modifier.fillMaxSize()) {
+        TournamentSummaryHeader(d = d)
+        TabRow(
+            selectedTabIndex = indicatorTab,
+            containerColor = Color.Transparent,
+            contentColor = DotaGold,
+            modifier = Modifier.fillMaxWidth(),
+            indicator = { positions ->
+                if (indicatorTab in positions.indices) {
+                    TabRowDefaults.SecondaryIndicator(
+                        modifier = Modifier.tabIndicatorOffset(positions[indicatorTab]),
+                        color = DotaGold,
                     )
                 }
-                val stageTab = TournamentStageTab.entries
-                    .getOrElse(stageOrdinal) { TournamentStageTab.GROUP }
-                val live = remember(d.matches) {
-                    d.matches.filter { it.lifecycle == MatchLifecycle.LIVE }
+            },
+            divider = {},
+        ) {
+            tabLabels.forEachIndexed { index, labelRes ->
+                val countSuffix = when (index) {
+                    1 -> d.matches.size.takeIf { it > 0 }?.let { " ($it)" }.orEmpty()
+                    2 -> d.teams.size.takeIf { it > 0 }?.let { " ($it)" }.orEmpty()
+                    else -> ""
                 }
-                val upcoming = remember(d.matches) {
-                    d.matches.filter { it.lifecycle == MatchLifecycle.UPCOMING }
-                }
-                val past = remember(d.matches) {
-                    d.matches.filter { it.lifecycle == MatchLifecycle.PAST }
-                }
-                LazyColumn(
+                Tab(
+                    selected = indicatorTab == index,
+                    onClick = {
+                        visualDetailTab = index
+                        detailTab = index
+                    },
+                    text = { Text("${stringResource(labelRes)}$countSuffix", maxLines = 1) },
+                    selectedContentColor = DotaGold,
+                    unselectedContentColor = DotaMuted,
+                )
+            }
+        }
+        SwipeableTabs(
+            pageCount = tabLabels.size,
+            selectedPage = safeTab,
+            onPageChange = { detailTab = it },
+            onVisualPageChange = { visualDetailTab = it },
+            modifier = Modifier.weight(1f),
+        ) { page ->
+            when (page) {
+                0 -> LazyColumn(
                     contentPadding = PaddingValues(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.fillMaxSize(),
                 ) {
-                    item {
-                        DotaPanel {
-                            d.tournament.tier?.let { MetaRow(stringResource(R.string.tier), it) }
-                            val dates = listOfNotNull(d.tournament.startDate, d.tournament.endDate)
-                                .joinToString(" — ")
-                            if (dates.isNotBlank()) MetaRow(stringResource(R.string.dates), dates)
-                            d.tournament.prizePool?.let { MetaRow(stringResource(R.string.prize_pool), it) }
-                            d.tournament.organizer?.let { MetaRow(stringResource(R.string.organizer), it) }
-                            d.tournament.location?.let { MetaRow(stringResource(R.string.location), it) }
-                            d.tournament.series?.let { MetaRow(stringResource(R.string.series), it) }
-                            d.tournament.format?.let { MetaRow(stringResource(R.string.format), it) }
-                            d.tournament.description?.takeIf { it.isNotBlank() }?.let {
-                                Spacer(Modifier.height(6.dp))
-                                Text(it, color = DotaMuted, style = MaterialTheme.typography.bodyMedium)
-                            }
-                            d.bracketNote?.let { Text(it, color = DotaMuted) }
-                        }
-                    }
-                    if (showGroup || showPlayoff) {
+                    val hasMeta = !d.tournament.organizer.isNullOrBlank() ||
+                        !d.tournament.location.isNullOrBlank() ||
+                        !d.tournament.series.isNullOrBlank() ||
+                        !d.tournament.description.isNullOrBlank() ||
+                        !d.bracketNote.isNullOrBlank()
+                    if (hasMeta) {
                         item {
-                            SectionTitle(stringResource(R.string.tournament_bracket_title))
-                        }
-                        item {
-                            TournamentStageTabs(
-                                selected = stageTab,
-                                showGroup = showGroup,
-                                showPlayoff = showPlayoff,
-                                onSelect = { stageOrdinal = it.ordinal },
-                            )
-                        }
-                        item {
-                            when {
-                                stageTab == TournamentStageTab.GROUP && showGroup ->
-                                    GroupStageTable(
-                                        standings = d.standings,
-                                        onOpenTeam = onOpenTeam,
-                                    )
-                                stageTab == TournamentStageTab.PLAYOFF && showPlayoff ->
-                                    PlayoffBracketBoard(
-                                        rounds = d.bracket,
-                                        onOpenMatch = onOpenMatch,
-                                    )
-                                showPlayoff ->
-                                    PlayoffBracketBoard(
-                                        rounds = d.bracket,
-                                        onOpenMatch = onOpenMatch,
-                                    )
-                                showGroup ->
-                                    GroupStageTable(
-                                        standings = d.standings,
-                                        onOpenTeam = onOpenTeam,
-                                    )
+                            DotaPanel {
+                                d.tournament.organizer?.let { MetaRow(stringResource(R.string.organizer), it) }
+                                d.tournament.location?.let { MetaRow(stringResource(R.string.location), it) }
+                                d.tournament.series?.let { MetaRow(stringResource(R.string.series), it) }
+                                d.tournament.description?.takeIf { it.isNotBlank() }?.let {
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(it, color = DotaMuted, style = MaterialTheme.typography.bodyMedium)
+                                }
+                                d.bracketNote?.let { Text(it, color = DotaMuted) }
                             }
                         }
                     }
-                    if (d.teams.isNotEmpty()) {
-                        item { SectionTitle(stringResource(R.string.teams)) }
+                    if (!showGroup && !showPlayoff) {
+                        item { EmptyBox() }
+                    } else {
+                        if (showGroup && showPlayoff) {
+                            item {
+                                TournamentStageTabs(
+                                    selected = stageTab,
+                                    showGroup = showGroup,
+                                    showPlayoff = showPlayoff,
+                                    onSelect = { stageOrdinal = it.ordinal },
+                                )
+                            }
+                        }
+                        if (showGroup && (stageTab == TournamentStageTab.ALL || stageTab == TournamentStageTab.GROUP || !showPlayoff)) {
+                            item {
+                                SectionTitle(stringResource(R.string.tournament_stage_group))
+                            }
+                            item {
+                                GroupStageTable(
+                                    standings = d.standings,
+                                    scoresVisible = scoresVisible,
+                                    onOpenTeam = onOpenTeam,
+                                )
+                            }
+                        }
+                        if (showPlayoff && (stageTab == TournamentStageTab.ALL || stageTab == TournamentStageTab.PLAYOFF || !showGroup)) {
+                            item {
+                                SectionTitle(
+                                    stringResource(
+                                        if (showGroup) R.string.tournament_stage_playoff else R.string.tournament_bracket_title,
+                                    ),
+                                )
+                            }
+                            item {
+                                PlayoffBracketBoard(
+                                    rounds = d.bracket,
+                                    scoresVisible = scoresVisible,
+                                    onOpenMatch = onOpenMatch,
+                                )
+                            }
+                        }
+                    }
+                }
+                1 -> if (d.matches.isEmpty()) {
+                    EmptyBox()
+                } else {
+                    LazyColumn(
+                        contentPadding = PaddingValues(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        if (live.isNotEmpty()) {
+                            item { SectionTitle(stringResource(R.string.matches_live)) }
+                            items(
+                                live,
+                                key = { "live-${it.matchId}-${it.radiantName}" },
+                                contentType = { "match" },
+                            ) { match ->
+                                TournamentMatchRow(match, scoresVisible, onOpenMatch)
+                            }
+                        }
+                        if (upcoming.isNotEmpty()) {
+                            item { SectionTitle(stringResource(R.string.matches_upcoming)) }
+                            items(
+                                upcoming,
+                                key = { "up-${it.matchId}-${it.radiantName}-${it.startTime}" },
+                                contentType = { "match" },
+                            ) { match ->
+                                TournamentMatchRow(match, scoresVisible, onOpenMatch)
+                            }
+                        }
+                        if (past.isNotEmpty()) {
+                            item { SectionTitle(stringResource(R.string.matches_past)) }
+                            items(
+                                past,
+                                key = { "past-${it.matchId}-${it.startTime}" },
+                                contentType = { "match" },
+                            ) { match ->
+                                TournamentMatchRow(match, scoresVisible, onOpenMatch)
+                            }
+                        }
+                    }
+                }
+                else -> if (d.teams.isEmpty()) {
+                    EmptyBox()
+                } else {
+                    LazyColumn(
+                        contentPadding = PaddingValues(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
                         items(
                             d.teams,
                             key = { it.id },
                             contentType = { "team" },
                         ) { team ->
+                            val standing = standingByTeamId[team.id]
                             DotaPanel(onClick = { if (team.id != 0L) onOpenTeam(team.id) }) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
                                     ThumbAsyncImage(
                                         model = team.logoUrl,
                                         contentDescription = team.name,
@@ -334,47 +484,90 @@ fun TournamentDetailScreen(
                                         size = 40.dp,
                                         contentScale = ContentScale.Fit,
                                     )
-                                    Column(Modifier.padding(start = 12.dp)) {
-                                        Text(team.name, color = DotaCream, style = MaterialTheme.typography.titleMedium)
-                                        team.tag?.let { Text(it, color = DotaMuted) }
+                                    Column(
+                                        Modifier
+                                            .weight(1f)
+                                            .padding(start = 12.dp),
+                                    ) {
+                                        Text(
+                                            team.name,
+                                            color = DotaCream,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        team.tag?.takeIf { it.isNotBlank() }?.let {
+                                            Text(it, color = DotaMuted, style = MaterialTheme.typography.bodySmall)
+                                        }
+                                    }
+                                    if (standing != null && scoresVisible) {
+                                        Text(
+                                            "${standing.wins ?: 0}–${standing.losses ?: 0}",
+                                            color = DotaGold,
+                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                        )
                                     }
                                 }
                             }
                         }
                     }
-                    if (live.isNotEmpty()) {
-                        item { SectionTitle(stringResource(R.string.matches_live)) }
-                        items(
-                            live,
-                            key = { "live-${it.matchId}-${it.radiantName}" },
-                            contentType = { "match" },
-                        ) { match ->
-                            TournamentMatchRow(match, onOpenMatch)
-                        }
-                    }
-                    if (upcoming.isNotEmpty()) {
-                        item { SectionTitle(stringResource(R.string.matches_upcoming)) }
-                        items(
-                            upcoming,
-                            key = { "up-${it.matchId}-${it.radiantName}-${it.startTime}" },
-                            contentType = { "match" },
-                        ) { match ->
-                            TournamentMatchRow(match, onOpenMatch)
-                        }
-                    }
-                    if (past.isNotEmpty()) {
-                        item { SectionTitle(stringResource(R.string.matches_past)) }
-                        items(
-                            past,
-                            key = { "past-${it.matchId}-${it.startTime}" },
-                            contentType = { "match" },
-                        ) { match ->
-                            TournamentMatchRow(match, onOpenMatch)
-                        }
-                    }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun TournamentSummaryHeader(d: com.dotacompanion.domain.model.TournamentDetails) {
+    val statusLabel = when (d.tournament.status) {
+        TournamentStatus.RUNNING -> stringResource(R.string.tournament_status_running)
+        TournamentStatus.UPCOMING -> stringResource(R.string.tournament_status_upcoming)
+        TournamentStatus.PAST, TournamentStatus.UNKNOWN -> stringResource(R.string.tournament_status_past)
+    }
+    val isLive = d.tournament.status == TournamentStatus.RUNNING
+    val dates = listOfNotNull(d.tournament.startDate, d.tournament.endDate).distinct().joinToString(" — ")
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(if (isLive) DotaGold.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.08f))
+                    .padding(horizontal = 8.dp, vertical = 2.dp),
+            ) {
+                Text(
+                    statusLabel,
+                    color = if (isLive) DotaGold else DotaMuted,
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                )
+            }
+            if (dates.isNotBlank()) {
+                Text(dates, color = DotaMuted, style = MaterialTheme.typography.bodySmall, maxLines = 1)
+            }
+            d.tournament.prizePool?.takeIf { it.isNotBlank() }?.let { prize ->
+                Text("· $prize", color = DotaGold, style = MaterialTheme.typography.bodySmall, maxLines = 1)
+            }
+        }
+        val subtitle = buildList {
+            d.tournament.tier?.takeIf { it.isNotBlank() }?.let { add("${stringResource(R.string.tier)}: $it") }
+            if (d.teams.isNotEmpty()) add("${stringResource(R.string.teams)}: ${d.teams.size}")
+            if (d.matches.isNotEmpty()) add("${stringResource(R.string.matches)}: ${d.matches.size}")
+        }.joinToString("  ·  ")
+        if (subtitle.isNotBlank()) {
+            Text(
+                subtitle,
+                color = DotaMuted,
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
@@ -382,6 +575,7 @@ fun TournamentDetailScreen(
 @Composable
 private fun TournamentMatchRow(
     match: MatchSummary,
+    scoresVisible: Boolean,
     onOpenMatch: (Long) -> Unit,
 ) {
     val radiant = match.radiantName ?: stringResource(R.string.radiant)
@@ -411,15 +605,15 @@ private fun TournamentMatchRow(
         com.dotacompanion.ui.components.MatchTeamScoreLine(
             name = radiant,
             logoUrl = radiantLogo,
-            score = match.radiantScore,
-            highlight = match.lifecycle == MatchLifecycle.PAST && match.radiantWin == true,
+            score = if (scoresVisible) match.radiantScore else null,
+            highlight = scoresVisible && match.lifecycle == MatchLifecycle.PAST && match.radiantWin == true,
         )
         Spacer(Modifier.height(6.dp))
         com.dotacompanion.ui.components.MatchTeamScoreLine(
             name = dire,
             logoUrl = direLogo,
-            score = match.direScore,
-            highlight = match.lifecycle == MatchLifecycle.PAST && match.radiantWin == false,
+            score = if (scoresVisible) match.direScore else null,
+            highlight = scoresVisible && match.lifecycle == MatchLifecycle.PAST && match.radiantWin == false,
         )
         when (match.lifecycle) {
             MatchLifecycle.LIVE -> {
