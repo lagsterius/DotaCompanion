@@ -3,6 +3,7 @@ package com.dotacompanion.ui.news
 import android.annotation.SuppressLint
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -117,6 +118,7 @@ fun NewsScreen(viewModel: NewsViewModel = hiltViewModel()) {
     val dateFormat = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
 
     if (selected != null) {
+        BackHandler { selectedId = null }
         NewsDetailScreen(article = selected, onBack = { selectedId = null })
         return
     }

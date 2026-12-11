@@ -79,15 +79,20 @@ fun TournamentsScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     var tab by rememberSaveable { mutableIntStateOf(1) }
     var visualTab by rememberSaveable { mutableIntStateOf(1) }
-    val statuses = listOf(
-        TournamentStatus.PAST to R.string.tab_past,
-        TournamentStatus.RUNNING to R.string.tab_running,
-        TournamentStatus.UPCOMING to R.string.tab_upcoming,
-    )
+    val statuses = remember(state.usingLiquipedia) {
+        buildList {
+            add(TournamentStatus.PAST to R.string.tab_past)
+            add(TournamentStatus.RUNNING to R.string.tab_running)
+            if (state.usingLiquipedia) {
+                add(TournamentStatus.UPCOMING to R.string.tab_upcoming)
+            }
+        }
+    }
+    val safeTab = tab.coerceIn(0, statuses.lastIndex)
     val indicatorTab = visualTab.coerceIn(0, statuses.lastIndex)
 
-    LaunchedEffect(tab) {
-        viewModel.load(statuses[tab].first)
+    LaunchedEffect(safeTab, statuses) {
+        viewModel.load(statuses[safeTab].first)
     }
 
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
@@ -119,12 +124,12 @@ fun TournamentsScreen(
         }
         SwipeableTabs(
             pageCount = statuses.size,
-            selectedPage = tab,
+            selectedPage = safeTab,
             onPageChange = { tab = it },
             onVisualPageChange = { visualTab = it },
             modifier = Modifier.weight(1f),
         ) { page ->
-            val status = statuses[page].first
+            val status = statuses[page.coerceIn(0, statuses.lastIndex)].first
             val loading = state.loadingByStatus[status] == true
             val error = state.errorByStatus[status]
             val items = state.itemsByStatus[status].orEmpty()

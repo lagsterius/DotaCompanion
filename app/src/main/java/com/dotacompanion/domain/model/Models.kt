@@ -206,6 +206,7 @@ data class MatchDetails(
     val direTeamId: Long? = null,
     val radiantLogoUrl: String? = null,
     val direLogoUrl: String? = null,
+    val leagueId: Int? = null,
     val leagueName: String? = null,
     val seriesId: Long? = null,
     val radiantNetWorth: Int? = null,
@@ -239,6 +240,7 @@ data class MatchPlayer(
     val isRadiant: Boolean,
 )
 
+@Serializable
 data class LiveGame(
     val matchId: Long?,
     val radiantScore: Int,
@@ -263,6 +265,7 @@ data class LiveGame(
     val players: List<LivePlayer> = emptyList(),
 )
 
+@Serializable
 data class LivePlayer(
     val accountId: Long?,
     val name: String?,
@@ -332,6 +335,7 @@ data class HeroAbility(
     val img: String?,
 )
 
+@Serializable
 enum class ItemShopGroup {
     BASIC,
     UPGRADES,
@@ -342,6 +346,7 @@ enum class ItemShopGroup {
     OTHER,
 }
 
+@Serializable
 data class GameItem(
     val id: Int,
     val key: String,
@@ -361,6 +366,7 @@ data class GameItem(
     val shopGroup: ItemShopGroup = ItemShopGroup.OTHER,
 )
 
+@Serializable
 data class ItemAbility(
     val type: String?,
     val title: String,

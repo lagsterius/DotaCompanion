@@ -51,8 +51,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewModelScope
 import com.dotacompanion.R
 import com.dotacompanion.domain.model.LiveGame
@@ -110,21 +113,23 @@ class LiveViewModel @Inject constructor(
 
     init {
         viewModelScope.launch {
-            // Fast path first: live + past only. Upcoming is heavy (LP tournament details).
-            refreshCore(silent = false, includePast = true)
-            while (isActive) {
-                delay(30_000)
-                refreshCore(
-                    silent = _state.value.live.isNotEmpty() || _state.value.past.isNotEmpty(),
-                    includePast = true,
-                )
-            }
+            refreshCore(silent = false, includePast = true, forceLive = false)
+        }
+    }
+
+    fun pollLive() {
+        viewModelScope.launch {
+            refreshCore(
+                silent = _state.value.live.isNotEmpty() || _state.value.past.isNotEmpty(),
+                includePast = true,
+                forceLive = false,
+            )
         }
     }
 
     fun refresh() {
         viewModelScope.launch {
-            refreshCore(silent = false, includePast = true)
+            refreshCore(silent = false, includePast = true, forceLive = true)
             // Pull-to-refresh also refreshes upcoming if it was already loaded.
             if (lastUpcomingAt > 0L || _state.value.upcoming.isNotEmpty()) {
                 loadUpcoming(force = true)
@@ -143,13 +148,13 @@ class LiveViewModel @Inject constructor(
         }
     }
 
-    private suspend fun refreshCore(silent: Boolean, includePast: Boolean) {
+    private suspend fun refreshCore(silent: Boolean, includePast: Boolean, forceLive: Boolean) {
         idleDataPrefetcher.trackBusy(true)
         try {
             if (!silent) _state.update { it.copy(loading = true, error = null) }
             val now = System.currentTimeMillis()
             coroutineScope {
-                val liveDeferred = async { matchRepository.getLiveGames() }
+                val liveDeferred = async { matchRepository.getLiveGames(forceRefresh = forceLive) }
                 val pastDeferred = async {
                     if (includePast && (!silent || now - lastPastAt > 60_000L)) {
                         matchRepository.getRecentProMatches().also {
@@ -217,6 +222,15 @@ fun LiveScreen(
     // Scores hidden by default for live / past.
     var scoresVisible by rememberSaveable { mutableStateOf(false) }
 
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (isActive) {
+                delay(60_000)
+                viewModel.pollLive()
+            }
+        }
+    }
     LaunchedEffect(state.loading, state.upcomingLoading) {
         if (!state.loading && !state.upcomingLoading) pullRefreshing = false
     }

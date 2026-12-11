@@ -148,7 +148,7 @@ class MatchDetailViewModel @Inject constructor(
                     val series = when {
                         keepSeries && _state.value.seriesGames.isNotEmpty() -> _state.value.seriesGames
                         seriesId != null && seriesId > 0 -> {
-                            val fromApi = matchRepository.getSeriesMatches(seriesId)
+                            val fromApi = matchRepository.getSeriesMatches(seriesId, leagueId = d.leagueId)
                                 .getOrDefault(emptyList())
                             mergeSeriesGames(fromApi, d.summary)
                         }

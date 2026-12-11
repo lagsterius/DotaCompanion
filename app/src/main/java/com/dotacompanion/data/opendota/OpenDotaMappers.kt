@@ -210,6 +210,7 @@ fun MatchDto.toDetails(
         direTeamId = direId,
         radiantLogoUrl = teamLogoUrl(radiantId, null),
         direLogoUrl = teamLogoUrl(direId, null),
+        leagueId = (leagueId ?: league?.leagueId)?.takeIf { it > 0 },
         leagueName = league?.name,
         seriesId = series,
         radiantNetWorth = mappedPlayers.filter { it.isRadiant }.sumOf { it.netWorth ?: 0 },

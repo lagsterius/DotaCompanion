@@ -1,8 +1,8 @@
 package com.dotacompanion.ui.settings
 
-import android.app.Activity
+import android.app.LocaleManager
 import android.content.Context
-import android.content.res.Configuration
+import android.os.LocaleList
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -29,7 +29,9 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -54,15 +56,18 @@ import com.dotacompanion.ui.theme.DotaHairline
 import com.dotacompanion.ui.theme.DotaMuted
 import com.dotacompanion.work.LiveMatchWorker
 import dagger.hilt.android.lifecycle.HiltViewModel
-import java.util.Locale
+import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
+import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 @HiltViewModel
 class SettingsViewModel @Inject constructor(
     private val preferencesRepository: PreferencesRepository,
+    @ApplicationContext private val appContext: Context,
 ) : ViewModel() {
     val enabledSources = preferencesRepository.enabledNewsSources
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), NewsSource.entries.toSet())
@@ -78,19 +83,31 @@ class SettingsViewModel @Inject constructor(
     }
 
     fun setNotifications(enabled: Boolean) {
-        viewModelScope.launch { preferencesRepository.setNotificationsEnabled(enabled) }
+        viewModelScope.launch {
+            preferencesRepository.setNotificationsEnabled(enabled)
+            syncNotifications()
+        }
     }
 
     fun setNotifyLive(enabled: Boolean) {
-        viewModelScope.launch { preferencesRepository.setNotificationLiveEnabled(enabled) }
+        viewModelScope.launch {
+            preferencesRepository.setNotificationLiveEnabled(enabled)
+            syncNotifications()
+        }
     }
 
     fun setNotifyUpcoming(enabled: Boolean) {
-        viewModelScope.launch { preferencesRepository.setNotificationUpcomingEnabled(enabled) }
+        viewModelScope.launch {
+            preferencesRepository.setNotificationUpcomingEnabled(enabled)
+            syncNotifications()
+        }
     }
 
     fun setNotifyResults(enabled: Boolean) {
-        viewModelScope.launch { preferencesRepository.setNotificationResultsEnabled(enabled) }
+        viewModelScope.launch {
+            preferencesRepository.setNotificationResultsEnabled(enabled)
+            syncNotifications()
+        }
     }
 
     fun setFavoriteOnly(enabled: Boolean) {
@@ -98,7 +115,10 @@ class SettingsViewModel @Inject constructor(
     }
 
     fun setInterval(minutes: Int) {
-        viewModelScope.launch { preferencesRepository.setPollIntervalMinutes(minutes) }
+        viewModelScope.launch {
+            preferencesRepository.setPollIntervalMinutes(minutes)
+            syncNotifications()
+        }
     }
 
     fun setPastTournamentsDays(days: Int) {
@@ -107,6 +127,11 @@ class SettingsViewModel @Inject constructor(
 
     fun setLanguage(tag: String) {
         viewModelScope.launch { preferencesRepository.setLanguageTag(tag) }
+    }
+
+    private suspend fun syncNotifications() {
+        val current = preferencesRepository.notificationSettings.first()
+        LiveMatchWorker.syncSchedule(appContext, current)
     }
 }
 
@@ -122,7 +147,6 @@ fun SettingsScreen(
     val language by viewModel.language.collectAsStateWithLifecycle()
     val pastDays by viewModel.pastTournamentsDays.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
 
     Column(Modifier.fillMaxSize()) {
         TopAppBar(
@@ -173,15 +197,7 @@ fun SettingsScreen(
                 NotifySwitchRow(
                     label = stringResource(R.string.notifications_master),
                     checked = notif.masterEnabled,
-                    onCheckedChange = {
-                        viewModel.setNotifications(it)
-                        scope.launch {
-                            LiveMatchWorker.syncSchedule(
-                                context,
-                                notif.copy(masterEnabled = it),
-                            )
-                        }
-                    },
+                    onCheckedChange = viewModel::setNotifications,
                 )
                 if (notif.masterEnabled) {
                     Spacer(Modifier.height(8.dp))
@@ -189,40 +205,19 @@ fun SettingsScreen(
                         label = stringResource(R.string.notify_live),
                         subtitle = stringResource(R.string.notify_live_hint),
                         checked = notif.liveMatches,
-                        onCheckedChange = {
-                            viewModel.setNotifyLive(it)
-                            scope.launch {
-                                LiveMatchWorker.syncSchedule(context, notif.copy(liveMatches = it))
-                            }
-                        },
+                        onCheckedChange = viewModel::setNotifyLive,
                     )
                     NotifySwitchRow(
                         label = stringResource(R.string.notify_upcoming),
                         subtitle = stringResource(R.string.notify_upcoming_hint),
                         checked = notif.upcomingMatches,
-                        onCheckedChange = {
-                            viewModel.setNotifyUpcoming(it)
-                            scope.launch {
-                                LiveMatchWorker.syncSchedule(
-                                    context,
-                                    notif.copy(upcomingMatches = it),
-                                )
-                            }
-                        },
+                        onCheckedChange = viewModel::setNotifyUpcoming,
                     )
                     NotifySwitchRow(
                         label = stringResource(R.string.notify_results),
                         subtitle = stringResource(R.string.notify_results_hint),
                         checked = notif.matchResults,
-                        onCheckedChange = {
-                            viewModel.setNotifyResults(it)
-                            scope.launch {
-                                LiveMatchWorker.syncSchedule(
-                                    context,
-                                    notif.copy(matchResults = it),
-                                )
-                            }
-                        },
+                        onCheckedChange = viewModel::setNotifyResults,
                     )
                     NotifySwitchRow(
                         label = stringResource(R.string.notify_favorites_only),
@@ -230,19 +225,19 @@ fun SettingsScreen(
                         checked = notif.favoriteOnly,
                         onCheckedChange = viewModel::setFavoriteOnly,
                     )
+                    var pollSlider by remember(notif.pollIntervalMinutes) {
+                        mutableFloatStateOf(notif.pollIntervalMinutes.coerceIn(15, 60).toFloat())
+                    }
                     Text(
-                        "${stringResource(R.string.notification_interval)}: ${notif.pollIntervalMinutes}",
+                        "${stringResource(R.string.notification_interval)}: ${pollSlider.roundToInt()}",
                         color = DotaMuted,
                         modifier = Modifier.padding(top = 12.dp),
                     )
                     Slider(
-                        value = notif.pollIntervalMinutes.toFloat(),
-                        onValueChange = {
-                            val minutes = it.toInt().coerceIn(15, 60)
-                            viewModel.setInterval(minutes)
-                            if (notif.masterEnabled) {
-                                LiveMatchWorker.enqueue(context, minutes)
-                            }
+                        value = pollSlider,
+                        onValueChange = { pollSlider = it },
+                        onValueChangeFinished = {
+                            viewModel.setInterval(pollSlider.roundToInt().coerceIn(15, 60))
                         },
                         valueRange = 15f..60f,
                         steps = 8,
@@ -264,10 +259,14 @@ fun SettingsScreen(
                     style = MaterialTheme.typography.titleMedium,
                 )
                 val options = listOf(14, 30, 60, 90)
+                var daysSlider by remember(pastDays) {
+                    mutableFloatStateOf(options.indexOf(pastDays).coerceAtLeast(0).toFloat())
+                }
                 Slider(
-                    value = options.indexOf(pastDays).coerceAtLeast(0).toFloat(),
-                    onValueChange = { idx ->
-                        options.getOrNull(idx.toInt().coerceIn(0, options.lastIndex))
+                    value = daysSlider,
+                    onValueChange = { daysSlider = it },
+                    onValueChangeFinished = {
+                        options.getOrNull(daysSlider.roundToInt().coerceIn(0, options.lastIndex))
                             ?.let(viewModel::setPastTournamentsDays)
                     },
                     valueRange = 0f..(options.lastIndex.toFloat()),
@@ -317,7 +316,6 @@ fun SettingsScreen(
                     onClick = {
                         viewModel.setLanguage(tag)
                         applyLanguage(context, tag)
-                        (context as? Activity)?.recreate()
                     },
                 ) {
                     Text(
@@ -379,13 +377,13 @@ private fun NotifySwitchRow(
 }
 
 fun applyLanguage(context: Context, tag: String) {
-    val locale = when (tag) {
-        "ru" -> Locale.forLanguageTag("ru")
-        "en" -> Locale.ENGLISH
-        else -> Locale.getDefault()
+    val localeList = when (tag) {
+        "ru" -> LocaleList.forLanguageTags("ru")
+        "en" -> LocaleList.forLanguageTags("en")
+        else -> LocaleList.getEmptyLocaleList()
     }
-    Locale.setDefault(locale)
-    val config = Configuration(context.resources.configuration)
-    config.setLocale(locale)
-    context.createConfigurationContext(config)
+    val localeManager = context.getSystemService(LocaleManager::class.java)
+    if (localeManager != null && localeManager.applicationLocales != localeList) {
+        localeManager.applicationLocales = localeList
+    }
 }

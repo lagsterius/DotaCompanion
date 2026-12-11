@@ -57,9 +57,7 @@ class MainActivity : ComponentActivity() {
         ProcessLifecycleOwner.get().lifecycle.addObserver(processObserver)
         lifecycleScope.launch {
             val tag = preferencesRepository.languageTag.first()
-            if (tag != "system") {
-                applyLanguage(this@MainActivity, tag)
-            }
+            applyLanguage(this@MainActivity, tag)
         }
         setContent {
             DotaCompanionTheme {

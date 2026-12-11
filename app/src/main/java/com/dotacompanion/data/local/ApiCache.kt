@@ -17,6 +17,7 @@ data class ApiCacheEntity(
     @PrimaryKey val cacheKey: String,
     val payload: String,
     val updatedAt: Long,
+    val immutable: Boolean = false,
 )
 
 @Dao
@@ -27,7 +28,7 @@ interface ApiCacheDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(entity: ApiCacheEntity)
 
-    @Query("DELETE FROM api_cache WHERE updatedAt < :threshold")
+    @Query("DELETE FROM api_cache WHERE immutable = 0 AND updatedAt < :threshold")
     suspend fun clearOlderThan(threshold: Long)
 
     @Query("DELETE FROM api_cache")
@@ -37,7 +38,7 @@ interface ApiCacheDao {
 object CacheTtl {
     const val TOURNAMENTS_MS = 30L * 60_000
     const val TOURNAMENT_DETAIL_MS = 15L * 60_000
-    /** Finished / immutable payloads — keep indefinitely (prune skips these keys). */
+    /** Finished / immutable payloads — keep indefinitely (prune skips these rows). */
     const val IMMUTABLE_MS = 3650L * 24 * 60 * 60_000
     const val LIVE_MS = 90_000L
     const val NEWS_MS = 20L * 60_000
@@ -47,6 +48,7 @@ object CacheTtl {
     const val LEADERBOARD_MS = 6L * 60 * 60_000
     const val PRO_MATCHES_MS = 30L * 60_000
     const val PRO_PLAYERS_MS = 6L * 60 * 60_000
+    const val PRO_TEAMS_MS = 6L * 60 * 60_000
     const val MATCH_DETAIL_MS = 15L * 60_000
 }
 
@@ -57,7 +59,7 @@ class ApiCacheStore @Inject constructor(
 ) {
     suspend fun <T> getFresh(key: String, ttlMs: Long, serializer: KSerializer<T>): T? {
         val row = dao.get(key) ?: return null
-        if (System.currentTimeMillis() - row.updatedAt > ttlMs) return null
+        if (!row.immutable && System.currentTimeMillis() - row.updatedAt > ttlMs) return null
         return runCatching { json.decodeFromString(serializer, row.payload) }.getOrNull()
     }
 
@@ -66,12 +68,18 @@ class ApiCacheStore @Inject constructor(
         return runCatching { json.decodeFromString(serializer, row.payload) }.getOrNull()
     }
 
-    suspend fun <T> put(key: String, value: T, serializer: KSerializer<T>) {
+    suspend fun <T> put(
+        key: String,
+        value: T,
+        serializer: KSerializer<T>,
+        immutable: Boolean = false,
+    ) {
         dao.upsert(
             ApiCacheEntity(
                 cacheKey = key,
                 payload = json.encodeToString(serializer, value),
                 updatedAt = System.currentTimeMillis(),
+                immutable = immutable,
             ),
         )
     }
@@ -81,6 +89,7 @@ class ApiCacheStore @Inject constructor(
         ttlMs: Long,
         serializer: KSerializer<T>,
         forceRefresh: Boolean = false,
+        immutable: Boolean = false,
         fetcher: suspend () -> T,
     ): T {
         if (!forceRefresh) {
@@ -88,7 +97,7 @@ class ApiCacheStore @Inject constructor(
         }
         return try {
             val fresh = fetcher()
-            put(key, fresh, serializer)
+            put(key, fresh, serializer, immutable = immutable)
             fresh
         } catch (e: Exception) {
             getStale(key, serializer) ?: throw e
@@ -96,7 +105,7 @@ class ApiCacheStore @Inject constructor(
     }
 
     suspend fun prune(maxAgeMs: Long = 90L * 24 * 60 * 60_000) {
-        // Keep immutable/past payloads longer; only drop very old ephemeral rows.
+        // Keep immutable/past payloads; only drop old ephemeral rows.
         dao.clearOlderThan(System.currentTimeMillis() - maxAgeMs)
     }
 

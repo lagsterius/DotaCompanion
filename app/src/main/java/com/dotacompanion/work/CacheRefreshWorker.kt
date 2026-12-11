@@ -38,7 +38,9 @@ class CacheRefreshWorker @AssistedInject constructor(
     override suspend fun doWork(): Result {
         return try {
             tournamentRepository.getTournaments(TournamentStatus.RUNNING)
-            tournamentRepository.getTournaments(TournamentStatus.UPCOMING)
+            if (tournamentRepository.isUsingLiquipedia()) {
+                tournamentRepository.getTournaments(TournamentStatus.UPCOMING)
+            }
             val sources = preferencesRepository.enabledNewsSources.first()
             newsRepository.getNews(sources)
             wikiRepository.getHeroes()

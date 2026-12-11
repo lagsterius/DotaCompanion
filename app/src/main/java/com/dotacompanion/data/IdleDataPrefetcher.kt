@@ -66,7 +66,9 @@ class IdleDataPrefetcher @Inject constructor(
         // Upcoming pulls Liquipedia tournament details — only warm when already idle/cached.
         runCatching { matchRepository.getUpcomingProMatches() }
         tournamentRepository.getTournaments(TournamentStatus.RUNNING)
-        tournamentRepository.getTournaments(TournamentStatus.UPCOMING)
+        if (tournamentRepository.isUsingLiquipedia()) {
+            tournamentRepository.getTournaments(TournamentStatus.UPCOMING)
+        }
         wikiRepository.getLeaderboard(LeaderboardRegion.EUROPE, forceRefresh = false)
         wikiRepository.getHeroes()
         val sources = preferencesRepository.enabledNewsSources.first()

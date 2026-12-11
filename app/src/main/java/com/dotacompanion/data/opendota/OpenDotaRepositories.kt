@@ -82,21 +82,9 @@ class OpenDotaTournamentRepository @Inject constructor(
                 }
 
                 when (status) {
-                    TournamentStatus.RUNNING -> {
-                        val running = tournaments.filter { it.status == TournamentStatus.RUNNING }
-                        running.ifEmpty { tournaments.take(15) }
-                    }
+                    TournamentStatus.RUNNING -> tournaments.filter { it.status == TournamentStatus.RUNNING }
                     TournamentStatus.UPCOMING -> emptyList()
-                    TournamentStatus.PAST -> {
-                        val past = tournaments.filter { it.status == TournamentStatus.PAST }
-                        past.ifEmpty {
-                            tournaments
-                                .filter { it.status == TournamentStatus.RUNNING }
-                                .sortedByDescending { it.endDate ?: it.startDate ?: "" }
-                                .drop(1)
-                                .map { it.copy(status = TournamentStatus.PAST) }
-                        }
-                    }
+                    TournamentStatus.PAST -> tournaments.filter { it.status == TournamentStatus.PAST }
                     TournamentStatus.UNKNOWN -> tournaments
                 }
             }
@@ -348,8 +336,9 @@ class CompositeTournamentRepository @Inject constructor(
         }
 
         return openDota.getLeagueDetails(pageId).onSuccess { details ->
-            if (hasRichDetails(details) || isPastTournament(details)) {
-                runCatching { cache.put(cacheKey, details, detailSer) }
+            val past = isPastTournament(details)
+            if (hasRichDetails(details) || past) {
+                runCatching { cache.put(cacheKey, details, detailSer, immutable = past) }
             }
         }.recoverCatching { e ->
             cache.getStale(cacheKey, detailSer) ?: throw e
@@ -374,22 +363,10 @@ class CompositeTournamentRepository @Inject constructor(
 @Singleton
 class OpenDotaTeamRepository @Inject constructor(
     private val api: OpenDotaApi,
+    private val referenceCache: OpenDotaReferenceCache,
 ) : TeamRepository {
-    @Volatile
-    private var proPlayersById: Map<Long, ProPlayerDto>? = null
-
-    private suspend fun proPlayers(): Map<Long, ProPlayerDto> {
-        proPlayersById?.let { return it }
-        val map = runCatching { api.getProPlayers() }
-            .getOrDefault(emptyList())
-            .mapNotNull { dto -> dto.accountId?.let { it to dto } }
-            .toMap()
-        proPlayersById = map
-        return map
-    }
-
     override suspend fun getProTeams(): Result<List<TeamSummary>> = runCatchingApi {
-        api.getTeams(0)
+        referenceCache.getProTeams()
             .filter { (it.rating ?: 0.0) > 0 }
             .sortedByDescending { it.rating ?: 0.0 }
             .take(100)
@@ -399,7 +376,7 @@ class OpenDotaTeamRepository @Inject constructor(
     override suspend fun searchTeams(query: String): Result<List<TeamSummary>> = runCatchingApi {
         val q = query.trim().lowercase()
         if (q.isEmpty()) return@runCatchingApi emptyList()
-        api.getTeams(0)
+        referenceCache.getProTeams()
             .filter {
                 it.name?.lowercase()?.contains(q) == true ||
                     it.tag?.lowercase()?.contains(q) == true
@@ -414,7 +391,7 @@ class OpenDotaTeamRepository @Inject constructor(
             val playersDeferred = async { runCatching { api.getTeamPlayers(teamId) }.getOrDefault(emptyList()) }
             val matches = async { runCatching { api.getTeamMatches(teamId) }.getOrDefault(emptyList()) }
             val heroes = async { runCatching { api.getTeamHeroes(teamId) }.getOrDefault(emptyList()) }
-            val prosDeferred = async { proPlayers() }
+            val prosDeferred = async { referenceCache.getProPlayersById() }
             val team = teamDeferred.await()
             val rawPlayers = playersDeferred.await()
             val pros = prosDeferred.await()
@@ -496,10 +473,10 @@ class OpenDotaTeamRepository @Inject constructor(
 @Singleton
 class OpenDotaPlayerRepository @Inject constructor(
     private val api: OpenDotaApi,
+    private val referenceCache: OpenDotaReferenceCache,
 ) : PlayerRepository {
     override suspend fun searchPlayers(query: String): Result<List<PlayerSummary>> = runCatchingApi {
-        val proNames = runCatching { api.getProPlayers() }.getOrDefault(emptyList())
-            .associate { p -> (p.accountId ?: -1L) to (p.name?.takeIf { n -> n.isNotBlank() }) }
+        val proNames = referenceCache.getProNamesByAccount()
         api.search(query).map {
             val id = it.accountId ?: 0L
             PlayerSummary(
@@ -521,15 +498,7 @@ class OpenDotaPlayerRepository @Inject constructor(
             }
             val heroes = async { runCatching { api.getPlayerHeroes(accountId) }.getOrDefault(emptyList()) }
             val peers = async { runCatching { api.getPlayerPeers(accountId) }.getOrDefault(emptyList()) }
-            val proNames = async {
-                runCatching { api.getProPlayers() }.getOrDefault(emptyList())
-                    .mapNotNull { p ->
-                        val id = p.accountId ?: return@mapNotNull null
-                        val nick = p.name?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                        id to nick
-                    }
-                    .toMap()
-            }
+            val proNames = async { referenceCache.getProNamesByAccount() }
             val proByAccount = proNames.await()
             val profile = player.await()
             PlayerDetails(
@@ -564,6 +533,7 @@ class OpenDotaMatchRepository @Inject constructor(
     private val tournamentRepository: TournamentRepository,
     private val cache: ApiCacheStore,
     private val teamLogoCache: TeamLogoCache,
+    private val referenceCache: OpenDotaReferenceCache,
 ) : MatchRepository {
     override suspend fun getMatch(matchId: Long): Result<MatchDetails> = runCatchingApi {
         if (matchId <= 0L) throw MatchUnavailableException()
@@ -577,7 +547,8 @@ class OpenDotaMatchRepository @Inject constructor(
             if (e.code() == 404) throw MatchUnavailableException(e)
             throw e
         }
-        val details = dto.toDetails(proNameByAccount = emptyMap())
+        val proNames = runCatching { referenceCache.getProNamesByAccount() }.getOrDefault(emptyMap())
+        val details = dto.toDetails(proNameByAccount = proNames)
         val logos = teamLogoCache.resolveMany(
             listOfNotNull(details.radiantTeamId, details.direTeamId).filter { it > 0 },
         )
@@ -587,7 +558,7 @@ class OpenDotaMatchRepository @Inject constructor(
         ).also { finished ->
             // Finished games never change — keep forever. Skip caching live/unparsed shells.
             if (finished.summary.radiantWin != null) {
-                cache.put(key, finished, ser)
+                cache.put(key, finished, ser, immutable = true)
             }
         }
     }
@@ -603,13 +574,23 @@ class OpenDotaMatchRepository @Inject constructor(
         enrichLogos(collapseToSeries(fresh))
     }
 
-    override suspend fun getSeriesMatches(seriesId: Long): Result<List<MatchSummary>> = runCatchingApi {
-        if (seriesId <= 0L) return@runCatchingApi emptyList()
-        api.getProMatches()
-            .filter { it.seriesId == seriesId }
-            .map { it.toSummary() }
-            .sortedBy { it.startTime ?: Long.MAX_VALUE }
-    }
+    override suspend fun getSeriesMatches(seriesId: Long, leagueId: Int?): Result<List<MatchSummary>> =
+        runCatchingApi {
+            if (seriesId <= 0L) return@runCatchingApi emptyList()
+            val fromLeague = leagueId?.takeIf { it > 0 }?.let { lid ->
+                runCatching { api.getLeagueMatches(lid) }
+                    .getOrDefault(emptyList())
+                    .filter { it.seriesId == seriesId }
+                    .map { it.toSummary() }
+            }.orEmpty()
+            if (fromLeague.isNotEmpty()) {
+                return@runCatchingApi fromLeague.sortedBy { it.startTime ?: Long.MAX_VALUE }
+            }
+            api.getProMatches()
+                .filter { it.seriesId == seriesId }
+                .map { it.toSummary() }
+                .sortedBy { it.startTime ?: Long.MAX_VALUE }
+        }
 
     override suspend fun getUpcomingProMatches(): Result<List<MatchSummary>> = runCatchingApi {
         val cacheKey = "upcoming_matches:od-primary:v1"
@@ -674,7 +655,7 @@ class OpenDotaMatchRepository @Inject constructor(
                 (m.direLogoUrl.isNullOrBlank() && logosById[m.direTeamId ?: -1] == null)
         }
         val logosByName = if (needNameLookup) {
-            runCatching { api.getTeams(0) }.getOrDefault(emptyList())
+            referenceCache.getProTeams()
                 .mapNotNull { t ->
                     val id = t.teamId?.takeIf { it > 0 } ?: return@mapNotNull null
                     val name = t.name?.trim()?.lowercase(java.util.Locale.US)?.takeIf { it.isNotBlank() }
@@ -709,11 +690,17 @@ class OpenDotaMatchRepository @Inject constructor(
         val seriesRows = grouped.map { (sid, games) ->
             val ordered = games.sortedBy { it.startTime ?: 0L }
             val anchor = ordered.last()
-            val radiantId = anchor.radiantTeamId
+            val radiantId = anchor.radiantTeamId?.takeIf { it > 0 }
+            val radiantName = anchor.radiantName?.trim()?.lowercase(java.util.Locale.US)
             var a = 0
             var b = 0
             ordered.forEach { g ->
-                val radiantIsA = radiantId == null || g.radiantTeamId == radiantId
+                val radiantIsA = isRadiantSameTeam(
+                    gameRadiantId = g.radiantTeamId,
+                    gameRadiantName = g.radiantName,
+                    anchorTeamId = radiantId,
+                    anchorTeamName = radiantName,
+                ) ?: return@forEach
                 when {
                     g.radiantWin == true && radiantIsA -> a++
                     g.radiantWin == true && !radiantIsA -> b++
@@ -732,12 +719,17 @@ class OpenDotaMatchRepository @Inject constructor(
         return (seriesRows + singles).sortedByDescending { it.startTime ?: 0L }
     }
 
-    override suspend fun getLiveGames(): Result<List<LiveGame>> =
+    override suspend fun getLiveGames(forceRefresh: Boolean): Result<List<LiveGame>> =
         runCatchingApi {
+            val cacheKey = "live_games:v1"
+            val ser = ListSerializer(LiveGame.serializer())
+            if (!forceRefresh) {
+                cache.getFresh(cacheKey, CacheTtl.LIVE_MS, ser)?.let { return@runCatchingApi it }
+            }
             coroutineScope {
                 val liveDeferred = async { api.getLive() }
                 val proDeferred = async { runCatching { api.getProMatches() }.getOrDefault(emptyList()) }
-                val proPlayersDeferred = async { runCatching { api.getProPlayers() }.getOrDefault(emptyList()) }
+                val proPlayersDeferred = async { referenceCache.getProPlayers() }
                 val live = liveDeferred.await()
                 val pro = proDeferred.await()
                 val proPlayers = proPlayersDeferred.await()
@@ -820,10 +812,17 @@ class OpenDotaMatchRepository @Inject constructor(
                             pro.filter { it.seriesId == sid }
                         }.orEmpty()
                         val seriesPair = seriesGames.takeIf { it.isNotEmpty() }?.let { games ->
+                            val anchorRadiantId = radiantId
+                            val anchorRadiantName = radiantName?.trim()?.lowercase(java.util.Locale.US)
                             var a = 0
                             var b = 0
                             games.forEach { g ->
-                                val radiantIsA = g.radiantTeamId == dto.teamIdRadiant
+                                val radiantIsA = isRadiantSameTeam(
+                                    gameRadiantId = g.radiantTeamId,
+                                    gameRadiantName = g.radiantName,
+                                    anchorTeamId = anchorRadiantId,
+                                    anchorTeamName = anchorRadiantName,
+                                ) ?: return@forEach
                                 when {
                                     g.radiantWin == true && radiantIsA -> a++
                                     g.radiantWin == true && !radiantIsA -> b++
@@ -865,8 +864,24 @@ class OpenDotaMatchRepository @Inject constructor(
                         namedTeams && (hasLeague || (game.spectators ?: 0) >= 200)
                     }
                     .sortedByDescending { it.spectators ?: 0 }
+                    .also { result ->
+                        runCatching { cache.put(cacheKey, result, ser) }
+                    }
             }
         }
+
+    private fun isRadiantSameTeam(
+        gameRadiantId: Long?,
+        gameRadiantName: String?,
+        anchorTeamId: Long?,
+        anchorTeamName: String?,
+    ): Boolean? {
+        val gId = gameRadiantId?.takeIf { it > 0 }
+        if (anchorTeamId != null && gId != null) return gId == anchorTeamId
+        val gName = gameRadiantName?.trim()?.lowercase(java.util.Locale.US)?.takeIf { it.isNotBlank() }
+        if (anchorTeamName != null && gName != null) return gName == anchorTeamName
+        return null
+    }
 }
 
 suspend fun <T> runCatchingApi(block: suspend () -> T): Result<T> = withContext(Dispatchers.IO) {

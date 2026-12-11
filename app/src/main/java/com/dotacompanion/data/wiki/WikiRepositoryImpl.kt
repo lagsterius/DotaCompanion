@@ -3,6 +3,7 @@ package com.dotacompanion.data.wiki
 import com.dotacompanion.data.local.ApiCacheStore
 import com.dotacompanion.data.local.CacheTtl
 import com.dotacompanion.data.opendota.OpenDotaApi
+import com.dotacompanion.data.opendota.OpenDotaReferenceCache
 import com.dotacompanion.data.opendota.runCatchingApi
 import com.dotacompanion.data.opendota.toGameItems
 import com.dotacompanion.data.opendota.toHero
@@ -40,13 +41,14 @@ class WikiRepositoryImpl @Inject constructor(
     private val valveApi: Dota2DatafeedApi,
     private val preferences: PreferencesRepository,
     private val cache: ApiCacheStore,
+    private val referenceCache: OpenDotaReferenceCache,
 ) : WikiRepository {
 
     @Volatile private var heroesCache: List<Hero>? = null
     @Volatile private var itemsCache: List<GameItem>? = null
     @Volatile private var heroAbilityKeys: Map<String, List<String>>? = null
     @Volatile private var abilityDetails: Map<String, HeroAbility>? = null
-    @Volatile private var valveNameById: Map<Int, ValveNamed>? = null
+    private val valveNameByLang = java.util.concurrent.ConcurrentHashMap<String, Map<Int, ValveNamed>>()
     private val leaderboardCache = java.util.concurrent.ConcurrentHashMap<LeaderboardRegion, RegionLeaderboard>()
     @Volatile private var proAvatarByName: Map<String, Pair<Long?, String?>>? = null
 
@@ -81,10 +83,17 @@ class WikiRepositoryImpl @Inject constructor(
     override suspend fun getItems(): Result<List<GameItem>> = runCatchingApi {
         itemsCache?.let { return@runCatchingApi it }
         val key = "wiki_items:v1"
-        // GameItem may not be serializable yet — keep RAM + skip Room if needed.
+        val ser = ListSerializer(GameItem.serializer())
+        cache.getFresh(key, CacheTtl.ITEMS_MS, ser)?.also {
+            itemsCache = it
+            return@runCatchingApi it
+        }
         api.getItemConstants().toGameItems()
             .filter { it.name.isNotBlank() && (it.cost != null || it.hint.isNotEmpty() || it.attributes.isNotEmpty() || it.abilities.isNotEmpty()) }
-            .also { itemsCache = it }
+            .also {
+                itemsCache = it
+                cache.put(key, it, ser)
+            }
     }
 
     override suspend fun getPatchIndex(): Result<List<PatchIndexEntry>> = runCatchingApi {
@@ -146,14 +155,16 @@ class WikiRepositoryImpl @Inject constructor(
 
     private suspend fun proAvatarIndex(): Map<String, Pair<Long?, String?>> {
         proAvatarByName?.let { return it }
-        val map = runCatching { api.getProPlayers() }.getOrDefault(emptyList())
+        val map = referenceCache.getProPlayers()
             .mapNotNull { p ->
                 val name = p.name?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
                 val avatar = p.avatarfull ?: p.avatar
                 name.lowercase(Locale.US) to (p.accountId to avatar)
             }
             .toMap()
-        proAvatarByName = map
+        if (map.isNotEmpty()) {
+            proAvatarByName = map
+        }
         return map
     }
 
@@ -248,7 +259,7 @@ class WikiRepositoryImpl @Inject constructor(
     }
 
     private suspend fun ensureValveNames(lang: String): Map<Int, ValveNamed> {
-        valveNameById?.let { return it }
+        valveNameByLang[lang]?.let { return it }
         val items = runCatching { valveApi.getItemList(lang) }.getOrNull()
             ?.result?.data?.itemabilities.orEmpty()
         val abilities = runCatching { valveApi.getAbilityList(lang) }.getOrNull()
@@ -275,7 +286,9 @@ class WikiRepositoryImpl @Inject constructor(
                 isItem = true,
             )
         }
-        valveNameById = map
+        if (map.isNotEmpty()) {
+            valveNameByLang[lang] = map
+        }
         return map
     }
 

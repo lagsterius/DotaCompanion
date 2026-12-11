@@ -122,10 +122,6 @@ object NetworkModule {
     @Provides
     @Singleton
     fun provideApiCacheDao(db: AppDatabase): com.dotacompanion.data.local.ApiCacheDao = db.apiCacheDao()
-
-    @Provides
-    @Singleton
-    fun provideNewsCacheDao(db: AppDatabase): com.dotacompanion.data.local.NewsCacheDao = db.newsCacheDao()
 }
 
 @Module

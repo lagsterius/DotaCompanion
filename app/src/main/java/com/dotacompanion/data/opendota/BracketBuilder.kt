@@ -25,15 +25,19 @@ object BracketBuilder {
         val seriesMatches = seriesGroups.map { (seriesId, games) ->
             val ordered = games.sortedBy { it.startTime ?: 0L }
             val first = ordered.first()
-            val teamAId = first.radiantTeamId
-            val teamBId = first.direTeamId
+            val teamAId = first.radiantTeamId?.takeIf { it > 0 }
             val teamA = first.radiantName
             val teamB = first.direName
             var scoreA = 0
             var scoreB = 0
             ordered.forEach { g ->
-                val radiantIsA = g.radiantTeamId == teamAId ||
-                    (teamAId == null && g.radiantName == teamA)
+                val gRadId = g.radiantTeamId?.takeIf { it > 0 }
+                val radiantIsA = when {
+                    teamAId != null && gRadId != null -> gRadId == teamAId
+                    !teamA.isNullOrBlank() && !g.radiantName.isNullOrBlank() ->
+                        g.radiantName.equals(teamA, ignoreCase = true)
+                    else -> null
+                } ?: return@forEach
                 when (g.radiantWin) {
                     true -> if (radiantIsA) scoreA++ else scoreB++
                     false -> if (radiantIsA) scoreB++ else scoreA++
@@ -114,15 +118,51 @@ object BracketBuilder {
 
     private fun arrangeIntoRounds(matches: List<BracketMatch>): List<BracketRound> {
         if (matches.isEmpty()) return emptyList()
+        if (matches.size == 1) {
+            return listOf(
+                BracketRound(
+                    name = "Final",
+                    matches = matches,
+                    lane = BracketLane.GRAND_FINAL,
+                ),
+            )
+        }
+        // Only synthesize a single-elimination tree when the series count is playoff-sized
+        // and later series actually match winners from earlier rounds.
+        if (matches.size <= 15) {
+            val tree = trySingleEliminationTree(matches)
+            if (tree != null) return tree
+        }
+        // OpenDota does not expose upper/lower/group metadata: preserve all real series chronologically
+        // without dropping matches or fabricating invalid pairings.
+        return if (matches.size <= 8) {
+            listOf(BracketRound(name = "Series", matches = matches, lane = BracketLane.MAIN))
+        } else {
+            val chunkSize = 8
+            matches.chunked(chunkSize).mapIndexed { index, group ->
+                BracketRound(
+                    name = "Stage ${index + 1}",
+                    matches = group,
+                    lane = BracketLane.MAIN,
+                )
+            }
+        }
+    }
+
+    private fun trySingleEliminationTree(matches: List<BracketMatch>): List<BracketRound>? {
         val n = matches.size
-        val roundsCount = ceil(log2(n.toDouble().coerceAtLeast(1.0))).toInt().coerceAtLeast(1)
+        val roundsCount = ceil(log2((n + 1).toDouble().coerceAtLeast(2.0))).toInt().coerceAtLeast(1)
         val leafCount = 2.0.pow(roundsCount).toInt()
-        // Place chronologically into first round slots; later rounds filled by winners when possible.
-        val rounds = MutableList(roundsCount) { mutableListOf<BracketMatch?>() }
         val firstRoundSize = leafCount / 2
+        if (firstRoundSize <= 0 || firstRoundSize > n) return null
+
+        val rounds = MutableList(roundsCount) { mutableListOf<BracketMatch?>() }
         val first = MutableList<BracketMatch?>(firstRoundSize) { null }
         matches.take(firstRoundSize).forEachIndexed { i, m -> first[i] = m }
         rounds[0] = first
+
+        val remaining = matches.drop(firstRoundSize).toMutableList()
+        var matchedLater = 0
 
         for (r in 1 until roundsCount) {
             val prev = rounds[r - 1]
@@ -142,14 +182,25 @@ object BracketBuilder {
                     )
                 }
             }
-            // Prefer real later-series matches that match these pairings
-            matches.drop(firstRoundSize).forEach { real ->
+            val iter = remaining.iterator()
+            while (iter.hasNext()) {
+                val real = iter.next()
                 val idx = next.indexOfFirst { slot ->
                     slot != null && pairsMatch(slot, real)
                 }
-                if (idx >= 0) next[idx] = real
+                if (idx >= 0) {
+                    next[idx] = real
+                    iter.remove()
+                    matchedLater++
+                }
             }
             rounds[r] = next
+        }
+
+        // Reject synthetic tree if real later series didn't fit the tree (e.g. group stage / double elim).
+        val expectedLater = n - firstRoundSize
+        if (expectedLater > 0 && (remaining.isNotEmpty() || matchedLater < expectedLater)) {
+            return null
         }
 
         val labels = roundLabels(roundsCount)

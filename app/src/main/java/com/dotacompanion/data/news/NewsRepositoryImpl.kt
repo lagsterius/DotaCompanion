@@ -34,6 +34,7 @@ class NewsRepositoryImpl @Inject constructor(
 
     override suspend fun getNews(enabledSources: Set<NewsSource>): Result<List<NewsArticle>> =
         runCatchingApi {
+            if (enabledSources.isEmpty()) return@runCatchingApi emptyList()
             val key = "news:v2:${enabledSources.map { it.id }.sorted().joinToString(",")}"
             val ser = ListSerializer(NewsArticle.serializer())
             cache.getFresh(key, CacheTtl.NEWS_MS, ser)?.let { return@runCatchingApi it }

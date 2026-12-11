@@ -34,7 +34,8 @@ class PreferencesRepositoryImpl @Inject constructor(
         val notifyUpcoming = booleanPreferencesKey("notify_upcoming")
         val notifyResults = booleanPreferencesKey("notify_results")
         val notifyFavoriteOnly = booleanPreferencesKey("notify_favorite_only")
-        val notifiedAlerts = stringSetPreferencesKey("notified_alert_keys")
+        val notifiedAlerts = stringSetPreferencesKey("notified_alert_keys") // legacy unordered set
+        val notifiedAlertsOrdered = stringPreferencesKey("notified_alert_keys_ordered")
         val pollInterval = intPreferencesKey("poll_interval_min")
         val pastTournamentsDays = intPreferencesKey("past_tournaments_days")
         val language = stringPreferencesKey("language_tag")
@@ -46,7 +47,6 @@ class PreferencesRepositoryImpl @Inject constructor(
         context.dataStore.data.map { prefs ->
             val raw = prefs[Keys.newsSources] ?: defaultSources
             raw.mapNotNull { NewsSource.fromId(it) }.toSet()
-                .ifEmpty { NewsSource.entries.toSet() }
         }
 
     override val favorites: Flow<Set<FavoriteRef>> =
@@ -144,7 +144,7 @@ class PreferencesRepositoryImpl @Inject constructor(
     }
 
     override suspend fun setPollIntervalMinutes(minutes: Int) {
-        context.dataStore.edit { it[Keys.pollInterval] = minutes.coerceIn(5, 60) }
+        context.dataStore.edit { it[Keys.pollInterval] = minutes.coerceIn(15, 60) }
     }
 
     override suspend fun setPastTournamentsDays(days: Int) {
@@ -158,20 +158,50 @@ class PreferencesRepositoryImpl @Inject constructor(
     }
 
     override suspend fun getNotifiedAlertKeys(): Set<String> =
-        context.dataStore.data.map { it[Keys.notifiedAlerts].orEmpty() }.first()
+        context.dataStore.data.map { prefs ->
+            val ordered = decodeOrderedKeys(prefs[Keys.notifiedAlertsOrdered])
+            val legacy = prefs[Keys.notifiedAlerts].orEmpty()
+            (ordered + legacy).toSet()
+        }.first()
 
     override suspend fun addNotifiedAlertKeys(keys: Set<String>) {
         if (keys.isEmpty()) return
         context.dataStore.edit { prefs ->
-            val current = prefs[Keys.notifiedAlerts].orEmpty()
-            // Keep newest keys; LinkedHashSet preserves insertion order for eviction.
-            val merged = LinkedHashSet(current)
-            merged.addAll(keys)
-            while (merged.size > 500) {
-                val first = merged.firstOrNull() ?: break
-                merged.remove(first)
+            val existing = decodeOrderedKeys(prefs[Keys.notifiedAlertsOrdered])
+            val legacy = prefs[Keys.notifiedAlerts].orEmpty()
+            val merged = mergeAlertKeys(
+                existing = if (existing.isEmpty()) legacy.toList() else existing,
+                incoming = keys,
+                maxSize = MAX_NOTIFIED_ALERT_KEYS,
+            )
+            prefs[Keys.notifiedAlertsOrdered] = encodeOrderedKeys(merged)
+            if (legacy.isNotEmpty()) {
+                prefs.remove(Keys.notifiedAlerts)
             }
-            prefs[Keys.notifiedAlerts] = merged.toSet()
+        }
+    }
+
+    companion object {
+        internal const val MAX_NOTIFIED_ALERT_KEYS = 500
+
+        internal fun encodeOrderedKeys(keys: List<String>): String =
+            keys.joinToString("\n") { it.replace("\n", " ") }
+
+        internal fun decodeOrderedKeys(raw: String?): List<String> =
+            raw?.split('\n')?.filter { it.isNotBlank() }.orEmpty()
+
+        internal fun mergeAlertKeys(
+            existing: List<String>,
+            incoming: Collection<String>,
+            maxSize: Int = MAX_NOTIFIED_ALERT_KEYS,
+        ): List<String> {
+            val ordered = LinkedHashSet<String>(existing)
+            ordered.addAll(incoming.filter { it.isNotBlank() })
+            return if (ordered.size > maxSize) {
+                ordered.drop(ordered.size - maxSize)
+            } else {
+                ordered.toList()
+            }
         }
     }
 }

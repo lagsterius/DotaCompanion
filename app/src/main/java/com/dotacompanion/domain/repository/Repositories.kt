@@ -40,10 +40,10 @@ interface PlayerRepository {
 
 interface MatchRepository {
     suspend fun getMatch(matchId: Long): Result<MatchDetails>
-    suspend fun getLiveGames(): Result<List<LiveGame>>
+    suspend fun getLiveGames(forceRefresh: Boolean = false): Result<List<LiveGame>>
     suspend fun getRecentProMatches(): Result<List<com.dotacompanion.domain.model.MatchSummary>>
     /** Other maps in the same BoX series, oldest first. */
-    suspend fun getSeriesMatches(seriesId: Long): Result<List<com.dotacompanion.domain.model.MatchSummary>>
+    suspend fun getSeriesMatches(seriesId: Long, leagueId: Int? = null): Result<List<com.dotacompanion.domain.model.MatchSummary>>
     /** Upcoming matches from currently running tournaments. */
     suspend fun getUpcomingProMatches(): Result<List<com.dotacompanion.domain.model.MatchSummary>>
 }
