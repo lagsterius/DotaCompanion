@@ -304,6 +304,7 @@ class OpenDotaTournamentRepository @Inject constructor(
             )
             val bracket = bracketAnalysis.rounds
 
+            val pastSeries = collapseMatchesToSeries(past)
             val baseTournament = l?.toTournament(derivedStatus)
                 ?: Tournament(
                     id = id,
@@ -318,10 +319,10 @@ class OpenDotaTournamentRepository @Inject constructor(
                     startDate = baseTournament.startDate ?: oldest?.let { formatEpoch(it) },
                     endDate = baseTournament.endDate ?: newest?.let { formatEpoch(it) },
                     format = baseTournament.format
-                        ?: "${teamSummaries.size} teams · ${past.size} played",
+                        ?: "${teamSummaries.size} teams · ${pastSeries.size} matches",
                 ),
                 teams = teamSummaries,
-                matches = liveSummaries + upcomingFromOd + past.take(80),
+                matches = liveSummaries + upcomingFromOd + pastSeries.take(80),
                 standings = standings,
                 bracket = bracket,
             )
@@ -557,7 +558,7 @@ class CompositeTournamentRepository @Inject constructor(
             .replace("::", "/")
             .replace('+', ' ')
             .trim()
-        val cacheKey = "tournament_detail:od-primary:v3:$pageId"
+        val cacheKey = "tournament_detail:od-primary:v4:$pageId"
         val detailSer = TournamentDetails.serializer()
         runCatching {
             val stale = cache.getStale(cacheKey, detailSer)
@@ -926,45 +927,8 @@ class OpenDotaMatchRepository @Inject constructor(
         }
     }
 
-    private fun collapseToSeries(matches: List<MatchSummary>): List<MatchSummary> {
-        val grouped = linkedMapOf<Long, MutableList<MatchSummary>>()
-        val singles = mutableListOf<MatchSummary>()
-        matches.forEach { m ->
-            val sid = m.seriesId
-            if (sid != null && sid > 0) grouped.getOrPut(sid) { mutableListOf() }.add(m)
-            else singles += m
-        }
-        val seriesRows = grouped.map { (sid, games) ->
-            val ordered = games.sortedBy { it.startTime ?: 0L }
-            val anchor = ordered.last()
-            val radiantId = anchor.radiantTeamId?.takeIf { it > 0 }
-            val radiantName = anchor.radiantName?.trim()?.lowercase(java.util.Locale.US)
-            var a = 0
-            var b = 0
-            ordered.forEach { g ->
-                val radiantIsA = isRadiantSameTeam(
-                    gameRadiantId = g.radiantTeamId,
-                    gameRadiantName = g.radiantName,
-                    anchorTeamId = radiantId,
-                    anchorTeamName = radiantName,
-                ) ?: return@forEach
-                when {
-                    g.radiantWin == true && radiantIsA -> a++
-                    g.radiantWin == true && !radiantIsA -> b++
-                    g.radiantWin == false && radiantIsA -> b++
-                    g.radiantWin == false && !radiantIsA -> a++
-                }
-            }
-            anchor.copy(
-                seriesId = sid,
-                seriesRadiantWins = a,
-                seriesDireWins = b,
-                radiantScore = a,
-                direScore = b,
-            )
-        }
-        return (seriesRows + singles).sortedByDescending { it.startTime ?: 0L }
-    }
+    private fun collapseToSeries(matches: List<MatchSummary>): List<MatchSummary> =
+        collapseMatchesToSeries(matches)
 
     override suspend fun getLiveGames(forceRefresh: Boolean): Result<List<LiveGame>> =
         runCatchingApi {
@@ -1122,13 +1086,65 @@ class OpenDotaMatchRepository @Inject constructor(
         gameRadiantName: String?,
         anchorTeamId: Long?,
         anchorTeamName: String?,
-    ): Boolean? {
-        val gId = gameRadiantId?.takeIf { it > 0 }
-        if (anchorTeamId != null && gId != null) return gId == anchorTeamId
-        val gName = gameRadiantName?.trim()?.lowercase(java.util.Locale.US)?.takeIf { it.isNotBlank() }
-        if (anchorTeamName != null && gName != null) return gName == anchorTeamName
-        return null
+    ): Boolean? = isRadiantSameTeamHelper(gameRadiantId, gameRadiantName, anchorTeamId, anchorTeamName)
+}
+
+internal fun isRadiantSameTeamHelper(
+    gameRadiantId: Long?,
+    gameRadiantName: String?,
+    anchorTeamId: Long?,
+    anchorTeamName: String?,
+): Boolean? {
+    val gId = gameRadiantId?.takeIf { it > 0 }
+    if (anchorTeamId != null && gId != null) return gId == anchorTeamId
+    val gName = gameRadiantName?.trim()?.lowercase(java.util.Locale.US)?.takeIf { it.isNotBlank() }
+    if (anchorTeamName != null && gName != null) return gName == anchorTeamName
+    return null
+}
+
+internal fun collapseMatchesToSeries(matches: List<MatchSummary>): List<MatchSummary> {
+    val grouped = linkedMapOf<Long, MutableList<MatchSummary>>()
+    val singles = mutableListOf<MatchSummary>()
+    matches.forEach { m ->
+        val sid = m.seriesId
+        if (sid != null && sid > 0) grouped.getOrPut(sid) { mutableListOf() }.add(m)
+        else singles += m
     }
+    val seriesRows = grouped.map { (sid, games) ->
+        val ordered = games.sortedBy { it.startTime ?: 0L }
+        val anchor = ordered.last()
+        val radiantId = anchor.radiantTeamId?.takeIf { it > 0 }
+        val radiantName = anchor.radiantName?.trim()?.lowercase(java.util.Locale.US)
+        var a = 0
+        var b = 0
+        ordered.forEach { g ->
+            val radiantIsA = isRadiantSameTeamHelper(
+                gameRadiantId = g.radiantTeamId,
+                gameRadiantName = g.radiantName,
+                anchorTeamId = radiantId,
+                anchorTeamName = radiantName,
+            ) ?: return@forEach
+            when {
+                g.radiantWin == true && radiantIsA -> a++
+                g.radiantWin == true && !radiantIsA -> b++
+                g.radiantWin == false && radiantIsA -> b++
+                g.radiantWin == false && !radiantIsA -> a++
+            }
+        }
+        anchor.copy(
+            seriesId = sid,
+            seriesRadiantWins = a,
+            seriesDireWins = b,
+            radiantScore = a,
+            direScore = b,
+            radiantWin = when {
+                a > b -> true
+                b > a -> false
+                else -> null
+            },
+        )
+    }
+    return (seriesRows + singles).sortedByDescending { it.startTime ?: 0L }
 }
 
 suspend fun <T> runCatchingApi(block: suspend () -> T): Result<T> = withContext(Dispatchers.IO) {

@@ -285,13 +285,12 @@ private fun TournamentDetailContent(
     var stageOrdinal by rememberSaveable(d.tournament.id) {
         mutableIntStateOf(
             when {
-                showGroup && showPlayoff -> TournamentStageTab.ALL.ordinal
-                showPlayoff -> TournamentStageTab.PLAYOFF.ordinal
+                showPlayoff && !showGroup -> TournamentStageTab.PLAYOFF.ordinal
                 else -> TournamentStageTab.GROUP.ordinal
             },
         )
     }
-    val stageTab = TournamentStageTab.entries.getOrElse(stageOrdinal) { TournamentStageTab.ALL }
+    val stageTab = TournamentStageTab.entries.getOrElse(stageOrdinal) { TournamentStageTab.GROUP }
     val live = remember(d.matches) { d.matches.filter { it.lifecycle == MatchLifecycle.LIVE } }
     val upcoming = remember(d.matches) { d.matches.filter { it.lifecycle == MatchLifecycle.UPCOMING } }
     val past = remember(d.matches) { d.matches.filter { it.lifecycle == MatchLifecycle.PAST } }
@@ -388,7 +387,7 @@ private fun TournamentDetailContent(
                                 )
                             }
                         }
-                        if (showGroup && (stageTab == TournamentStageTab.ALL || stageTab == TournamentStageTab.GROUP || !showPlayoff)) {
+                        if (showGroup && (stageTab == TournamentStageTab.GROUP || !showPlayoff)) {
                             item {
                                 SectionTitle(stringResource(R.string.tournament_stage_group))
                             }
@@ -400,7 +399,7 @@ private fun TournamentDetailContent(
                                 )
                             }
                         }
-                        if (showPlayoff && (stageTab == TournamentStageTab.ALL || stageTab == TournamentStageTab.PLAYOFF || !showGroup)) {
+                        if (showPlayoff && (stageTab == TournamentStageTab.PLAYOFF || !showGroup)) {
                             item {
                                 SectionTitle(
                                     stringResource(
@@ -625,10 +624,13 @@ private fun TournamentMatchRow(
                 )
             }
             MatchLifecycle.PAST -> {
+                val isSeries = match.seriesRadiantWins != null && match.seriesDireWins != null
                 Spacer(Modifier.height(6.dp))
                 Text(
                     buildString {
-                        match.duration?.let { append(formatDuration(it)) }
+                        if (!isSeries) {
+                            match.duration?.let { append(formatDuration(it)) }
+                        }
                         match.startTime?.let { ts ->
                             if (isNotEmpty()) append("  ·  ")
                             append(formatMatchSchedule(ts))

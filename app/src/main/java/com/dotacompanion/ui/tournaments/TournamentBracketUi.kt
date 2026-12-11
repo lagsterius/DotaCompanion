@@ -33,7 +33,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.RectangleShape
@@ -73,7 +75,7 @@ private val BracketDateFormat = ThreadLocal.withInitial {
     SimpleDateFormat("dd.MM.yy 'в' HH:mm", Locale.getDefault())
 }
 
-enum class TournamentStageTab { ALL, GROUP, PLAYOFF }
+enum class TournamentStageTab { GROUP, PLAYOFF }
 
 @Composable
 fun TournamentStageTabs(
@@ -84,58 +86,58 @@ fun TournamentStageTabs(
     modifier: Modifier = Modifier,
 ) {
     if (!showGroup || !showPlayoff) return
-    Row(
-        modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        StageChip(
-            label = stringResource(R.string.tournament_stage_all),
-            selected = selected == TournamentStageTab.ALL,
-            onClick = { onSelect(TournamentStageTab.ALL) },
-            modifier = Modifier.weight(1f),
-        )
-        StageChip(
-            label = stringResource(R.string.tournament_stage_group),
-            selected = selected == TournamentStageTab.GROUP,
-            onClick = { onSelect(TournamentStageTab.GROUP) },
-            modifier = Modifier.weight(1f),
-        )
-        StageChip(
-            label = stringResource(R.string.tournament_stage_playoff),
-            selected = selected == TournamentStageTab.PLAYOFF,
-            onClick = { onSelect(TournamentStageTab.PLAYOFF) },
-            modifier = Modifier.weight(1f),
+    Column(modifier = modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(20.dp),
+        ) {
+            StageUnderlineTab(
+                label = stringResource(R.string.tournament_stage_group),
+                selected = selected == TournamentStageTab.GROUP,
+                onClick = { onSelect(TournamentStageTab.GROUP) },
+            )
+            StageUnderlineTab(
+                label = stringResource(R.string.tournament_stage_playoff),
+                selected = selected == TournamentStageTab.PLAYOFF,
+                onClick = { onSelect(TournamentStageTab.PLAYOFF) },
+            )
+        }
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(DotaHairline),
         )
     }
 }
 
 @Composable
-private fun StageChip(
+private fun StageUnderlineTab(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier,
 ) {
-    Box(
-        modifier = modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(if (selected) DotaGold.copy(alpha = 0.85f) else DotaButtonFill)
-            .border(
-                1.dp,
-                if (selected) DotaGold else DotaButtonBorder,
-                RoundedCornerShape(8.dp),
-            )
+    Column(
+        modifier = Modifier
             .clickable(onClick = onClick)
-            .padding(vertical = 12.dp, horizontal = 10.dp),
-        contentAlignment = Alignment.Center,
+            .padding(top = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(
-            label.uppercase(Locale.getDefault()),
-            color = if (selected) Color(0xFF1A1208) else DotaCream,
-            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-            textAlign = TextAlign.Center,
+            label,
+            color = if (selected) DotaCream else DotaMuted,
+            style = MaterialTheme.typography.titleSmall.copy(
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            ),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(bottom = 8.dp),
+        )
+        Box(
+            Modifier
+                .width(64.dp)
+                .height(3.dp)
+                .background(if (selected) DotaGold else Color.Transparent),
         )
     }
 }
@@ -275,11 +277,17 @@ private fun GroupStandingRow(
         StandingZone.UNDECIDED -> DotaMuted.copy(alpha = 0.5f)
         null -> Color.Transparent
     }
-    val rowBg = when (resolvedZone) {
-        StandingZone.ADVANCING_UPPER -> DotaRadiant.copy(alpha = 0.08f)
-        StandingZone.ADVANCING_LOWER -> DotaGold.copy(alpha = 0.07f)
-        StandingZone.ELIMINATED -> DotaDire.copy(alpha = 0.08f)
-        else -> DotaPanel
+    val rowGradient = when (resolvedZone) {
+        StandingZone.ADVANCING_UPPER -> Brush.horizontalGradient(
+            listOf(DotaRadiant.copy(alpha = 0.22f), DotaRadiant.copy(alpha = 0.04f), Color.Transparent),
+        )
+        StandingZone.ADVANCING_LOWER -> Brush.horizontalGradient(
+            listOf(DotaGold.copy(alpha = 0.20f), DotaGold.copy(alpha = 0.04f), Color.Transparent),
+        )
+        StandingZone.ELIMINATED -> Brush.horizontalGradient(
+            listOf(DotaDire.copy(alpha = 0.22f), DotaDire.copy(alpha = 0.04f), Color.Transparent),
+        )
+        else -> null
     }
     val nameColor = if (resolvedZone == StandingZone.ELIMINATED) DotaCream.copy(alpha = 0.65f) else DotaCream
     val teamId = row.teamId?.toLongOrNull()?.takeIf { it > 0 }
@@ -289,7 +297,7 @@ private fun GroupStandingRow(
             .padding(vertical = 3.dp)
             .clip(RectangleShape)
             .background(DotaPanel)
-            .background(rowBg)
+            .then(if (rowGradient != null) Modifier.background(rowGradient) else Modifier)
             .then(
                 if (teamId != null) Modifier.clickable { onOpenTeam(teamId) } else Modifier,
             )
@@ -360,7 +368,15 @@ fun PlayoffBracketBoard(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        sections.forEach { section ->
+        sections.forEachIndexed { sectionIndex, section ->
+            if (sectionIndex > 0) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .background(DotaHairline),
+                )
+            }
             if (!section.title.isNullOrBlank()) {
                 Text(
                     localizeRoundName(section.title),
@@ -456,7 +472,8 @@ private fun StagedBracketRow(
     scoresVisible: Boolean,
     onOpenMatch: (Long) -> Unit,
 ) {
-    var selectedStage by rememberSaveable(rounds.size) { mutableIntStateOf(-1) }
+    var selectedStage by rememberSaveable(rounds.size) { mutableIntStateOf(0) }
+    val safeStage = selectedStage.coerceIn(0, (rounds.lastIndex).coerceAtLeast(0))
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (rounds.size > 1) {
             Row(
@@ -465,26 +482,17 @@ private fun StagedBracketRow(
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                StageFilterPill(
-                    label = stringResource(R.string.tournament_stage_all),
-                    selected = selectedStage == -1,
-                    onClick = { selectedStage = -1 },
-                )
                 rounds.forEachIndexed { idx, round ->
                     StageFilterPill(
                         label = localizeRoundName(round.name),
-                        selected = selectedStage == idx,
+                        selected = safeStage == idx,
                         onClick = { selectedStage = idx },
                     )
                 }
             }
         }
 
-        val visibleRounds = if (selectedStage in rounds.indices) {
-            listOf(rounds[selectedStage])
-        } else {
-            rounds
-        }
+        val visibleRounds = if (rounds.size > 1) listOf(rounds[safeStage]) else rounds
 
         Row(
             modifier = Modifier
@@ -515,7 +523,9 @@ private fun StagedBracketRow(
                                     dateStr,
                                     color = DotaMuted,
                                     fontSize = 11.sp,
+                                    textAlign = TextAlign.End,
                                     modifier = Modifier
+                                        .fillMaxWidth()
                                         .height(DateHeight)
                                         .padding(horizontal = 4.dp),
                                     maxLines = 1,
@@ -524,6 +534,7 @@ private fun StagedBracketRow(
                             PlayoffMatchCard(
                                 match = match,
                                 scoresVisible = scoresVisible,
+                                isFinalRound = round.lane == BracketLane.GRAND_FINAL,
                                 onOpenMatch = onOpenMatch,
                                 width = cardWidth,
                             )
@@ -629,20 +640,19 @@ private fun ConnectedBracketRow(
 
         Row(verticalAlignment = Alignment.Top) {
             rounds.forEachIndexed { roundIndex, round ->
-                val highlight = round.lane == BracketLane.GRAND_FINAL ||
+                val isGrandFinal = round.lane == BracketLane.GRAND_FINAL ||
                     round.name.contains("Grand", ignoreCase = true) ||
                     (roundIndex == rounds.lastIndex && rounds.size > 1)
+                val columnBg = when {
+                    isGrandFinal -> DotaPanelElevated.copy(alpha = 0.6f)
+                    roundIndex % 2 == 1 -> DotaPanel.copy(alpha = 0.45f)
+                    else -> Color.Transparent
+                }
                 Column(
                     modifier = Modifier
                         .width(MatchCardWidth)
                         .fillMaxHeight()
-                        .then(
-                            if (highlight) {
-                                Modifier.background(DotaPanelElevated.copy(alpha = 0.55f))
-                            } else {
-                                Modifier
-                            },
-                        )
+                        .background(columnBg)
                         .padding(horizontal = 2.dp),
                 ) {
                     Text(
@@ -667,7 +677,9 @@ private fun ConnectedBracketRow(
                                 formatBracketDate(match.startTime),
                                 color = DotaMuted,
                                 fontSize = 11.sp,
+                                textAlign = TextAlign.End,
                                 modifier = Modifier
+                                    .fillMaxWidth()
                                     .height(DateHeight)
                                     .padding(horizontal = 4.dp),
                                 maxLines = 1,
@@ -676,6 +688,7 @@ private fun ConnectedBracketRow(
                                 match = match,
                                 scoresVisible = scoresVisible,
                                 hideAdvancingTeams = !scoresVisible && roundIndex > 0,
+                                isFinalRound = isGrandFinal,
                                 onOpenMatch = onOpenMatch,
                             )
                         }
@@ -731,9 +744,11 @@ private fun PlayoffMatchCard(
     scoresVisible: Boolean,
     onOpenMatch: (Long) -> Unit,
     hideAdvancingTeams: Boolean = false,
+    isFinalRound: Boolean = false,
     width: Dp = MatchCardWidth,
 ) {
     val tbd = stringResource(R.string.tbd)
+    val hasWinner = scoresVisible && (match.winner == 1 || match.winner == 2)
     Column(
         modifier = Modifier
             .width(width)
@@ -756,6 +771,8 @@ private fun PlayoffMatchCard(
             logoUrl = if (hideAdvancingTeams) null else match.team1LogoUrl,
             score = if (scoresVisible) match.team1Score else null,
             won = scoresVisible && match.winner == 1,
+            dimmed = hasWinner && match.winner != 1,
+            showTrophy = isFinalRound && scoresVisible && match.winner == 1,
         )
         Box(
             Modifier
@@ -768,6 +785,8 @@ private fun PlayoffMatchCard(
             logoUrl = if (hideAdvancingTeams) null else match.team2LogoUrl,
             score = if (scoresVisible) match.team2Score else null,
             won = scoresVisible && match.winner == 2,
+            dimmed = hasWinner && match.winner != 2,
+            showTrophy = isFinalRound && scoresVisible && match.winner == 2,
         )
     }
 }
@@ -778,7 +797,10 @@ private fun PlayoffTeamLine(
     logoUrl: String?,
     score: Int?,
     won: Boolean,
+    dimmed: Boolean = false,
+    showTrophy: Boolean = false,
 ) {
+    val contentAlpha = if (dimmed) 0.45f else 1f
     Row(
         Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -787,6 +809,7 @@ private fun PlayoffTeamLine(
             model = logoUrl,
             contentDescription = name,
             modifier = Modifier
+                .alpha(contentAlpha)
                 .clip(RoundedCornerShape(2.dp))
                 .background(Color(0xFF12151C)),
             size = 22.dp,
@@ -794,14 +817,18 @@ private fun PlayoffTeamLine(
         )
         Text(
             name,
-            color = if (won) DotaGold else DotaCream,
+            color = when {
+                won -> DotaCream
+                dimmed -> DotaMuted
+                else -> DotaCream
+            },
             modifier = Modifier
                 .weight(1f)
                 .padding(horizontal = 6.dp),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             style = MaterialTheme.typography.bodyMedium.copy(
-                fontWeight = if (won) FontWeight.SemiBold else FontWeight.Normal,
+                fontWeight = if (won) FontWeight.Bold else FontWeight.Normal,
             ),
         )
         Box(
@@ -816,10 +843,10 @@ private fun PlayoffTeamLine(
             modifier = Modifier
                 .height(22.dp)
                 .then(
-                    if (won) {
+                    if (showTrophy) {
                         Modifier
                             .clip(RoundedCornerShape(4.dp))
-                            .background(DotaGold.copy(alpha = 0.9f))
+                            .background(DotaGold.copy(alpha = 0.92f))
                             .padding(horizontal = 6.dp)
                     } else {
                         Modifier.padding(horizontal = 4.dp)
@@ -829,11 +856,16 @@ private fun PlayoffTeamLine(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     score?.toString() ?: "—",
-                    color = if (won) Color(0xFF1A1208) else DotaCream,
+                    color = when {
+                        showTrophy -> Color(0xFF1A1208)
+                        won -> DotaGold
+                        dimmed -> DotaMuted
+                        else -> DotaCream
+                    },
                     fontWeight = FontWeight.Bold,
                     fontSize = 13.sp,
                 )
-                if (won) {
+                if (showTrophy) {
                     Spacer(Modifier.width(3.dp))
                     Icon(
                         Icons.Filled.EmojiEvents,
