@@ -49,7 +49,7 @@ class OpenDotaTournamentRepository @Inject constructor(
             cache.getStaleOrFetch(cacheKey, CacheTtl.TOURNAMENTS_MS, ListSerializer(Tournament.serializer())) {
                 // OpenDota has no fixture calendar — UPCOMING tournaments stay empty by design.
                 if (status == TournamentStatus.UPCOMING) {
-                    return@getOrFetch emptyList()
+                    return@getStaleOrFetch emptyList()
                 }
                 val matches = api.getProMatches()
                 val liveLeagueIds = runCatching {
