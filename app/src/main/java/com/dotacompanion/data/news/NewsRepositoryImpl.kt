@@ -37,19 +37,17 @@ class NewsRepositoryImpl @Inject constructor(
             if (enabledSources.isEmpty()) return@runCatchingApi emptyList()
             val key = "news:v2:${enabledSources.map { it.id }.sorted().joinToString(",")}"
             val ser = ListSerializer(NewsArticle.serializer())
-            cache.getFresh(key, CacheTtl.NEWS_MS, ser)?.let { return@runCatchingApi it }
-            val stale = cache.getStale(key, ser)
-            coroutineScope {
-                enabledSources.map { source ->
-                    async {
-                        runCatching { fetchSource(source) }.getOrDefault(emptyList())
-                    }
-                }.awaitAll()
-                    .flatten()
-                    .distinctBy { it.url.lowercase() }
-                    .sortedByDescending { it.publishedAt }
-                    .ifEmpty { stale.orEmpty() }
-                    .also { if (it.isNotEmpty()) cache.put(key, it, ser) }
+            cache.getStaleOrFetch(key, CacheTtl.NEWS_MS, ser) {
+                coroutineScope {
+                    enabledSources.map { source ->
+                        async {
+                            runCatching { fetchSource(source) }.getOrDefault(emptyList())
+                        }
+                    }.awaitAll()
+                        .flatten()
+                        .distinctBy { it.url.lowercase() }
+                        .sortedByDescending { it.publishedAt }
+                }
             }
         }
 

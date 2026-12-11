@@ -1,12 +1,19 @@
 package com.dotacompanion.data.translate
 
+import com.dotacompanion.data.local.ApiCacheStore
+import com.dotacompanion.data.local.CacheTtl
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
@@ -20,13 +27,31 @@ import okhttp3.Request
 class TournamentNameTranslator @Inject constructor(
     private val client: OkHttpClient,
     private val json: Json,
+    private val apiCache: ApiCacheStore,
 ) {
     private val cache = ConcurrentHashMap<String, String>()
+    private val hydrated = AtomicBoolean(false)
+    private val persistLock = Mutex()
+    private val mapSerializer = MapSerializer(String.serializer(), String.serializer())
+
+    private suspend fun ensureHydrated() {
+        if (hydrated.get()) return
+        persistLock.withLock {
+            if (hydrated.get()) return@withLock
+            val stored = runCatching {
+                apiCache.getFresh(CACHE_KEY, CacheTtl.TRANSLATIONS_MS, mapSerializer)
+                    ?: apiCache.getStale(CACHE_KEY, mapSerializer)
+            }.getOrNull().orEmpty()
+            stored.forEach { (k, v) -> cache.putIfAbsent(k, v) }
+            hydrated.set(true)
+        }
+    }
 
     suspend fun localize(name: String, uiLocale: Locale): String = withContext(Dispatchers.IO) {
         val trimmed = name.trim()
         if (trimmed.isEmpty()) return@withContext trimmed
         if (!needsTranslation(trimmed, uiLocale)) return@withContext trimmed
+        ensureHydrated()
 
         val target = when {
             uiLocale.language.startsWith("ru") -> "ru"
@@ -44,7 +69,16 @@ class TournamentNameTranslator @Inject constructor(
         val translated = runCatching { translateRemote(trimmed, source, target) }.getOrNull()
         val result = translated?.takeIf { it.isNotBlank() } ?: trimmed
         cache[cacheKey] = result
+        if (translated != null && translated.isNotBlank()) {
+            persistLock.withLock {
+                runCatching { apiCache.put(CACHE_KEY, cache.toMap(), mapSerializer) }
+            }
+        }
         result
+    }
+
+    companion object {
+        private const val CACHE_KEY = "ref:tournament_translations:v1"
     }
 
     fun needsTranslation(name: String, uiLocale: Locale): Boolean {

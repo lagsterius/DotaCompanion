@@ -28,7 +28,10 @@ import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.flow.first
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -54,6 +57,7 @@ class WikiRepositoryImpl @Inject constructor(
 
     private val cdn = "https://cdn.cloudflare.steamstatic.com"
 
+    @Serializable
     private data class ValveNamed(
         val name: String,
         val displayName: String,
@@ -171,6 +175,9 @@ class WikiRepositoryImpl @Inject constructor(
     override suspend fun getPatchNotes(patch: String): Result<PatchNotes> = runCatchingApi {
         val lang = valveLanguage()
         val version = patch.replace('_', '.')
+        val key = "wiki_patch_notes:v1:$lang:$version"
+        val ser = PatchNotes.serializer()
+        cache.getImmutable(key, ser)?.let { return@runCatchingApi it }
         val raw = valveApi.getPatchNotes(version, lang)
         val heroesById = getHeroes().getOrDefault(emptyList()).associateBy { it.id }
         val names = ensureValveNames(lang)
@@ -233,7 +240,9 @@ class WikiRepositoryImpl @Inject constructor(
             items = items,
             neutralItems = neutralItems,
             neutralCreeps = creeps,
-        )
+        ).also { notes ->
+            runCatching { cache.put(key, notes, ser, immutable = true) }
+        }
     }
 
     private fun resolveEntity(
@@ -260,6 +269,12 @@ class WikiRepositoryImpl @Inject constructor(
 
     private suspend fun ensureValveNames(lang: String): Map<Int, ValveNamed> {
         valveNameByLang[lang]?.let { return it }
+        val cacheKey = "wiki_valve_names:v1:$lang"
+        val ser = MapSerializer(Int.serializer(), ValveNamed.serializer())
+        cache.getFresh(cacheKey, CacheTtl.PATCHES_MS, ser)?.takeIf { it.isNotEmpty() }?.let {
+            valveNameByLang[lang] = it
+            return it
+        }
         val items = runCatching { valveApi.getItemList(lang) }.getOrNull()
             ?.result?.data?.itemabilities.orEmpty()
         val abilities = runCatching { valveApi.getAbilityList(lang) }.getOrNull()
@@ -288,6 +303,7 @@ class WikiRepositoryImpl @Inject constructor(
         }
         if (map.isNotEmpty()) {
             valveNameByLang[lang] = map
+            runCatching { cache.put(cacheKey, map, ser) }
         }
         return map
     }
@@ -345,15 +361,24 @@ class WikiRepositoryImpl @Inject constructor(
 
     private suspend fun ensureAbilityCaches() {
         if (heroAbilityKeys != null && abilityDetails != null) return
+        val keysSer = MapSerializer(String.serializer(), ListSerializer(String.serializer()))
+        val detailsSer = MapSerializer(String.serializer(), HeroAbility.serializer())
+        val cachedKeys = cache.getFresh("wiki_hero_ability_keys:v1", CacheTtl.HEROES_MS, keysSer)
+        val cachedDetails = cache.getFresh("wiki_ability_details:v1", CacheTtl.HEROES_MS, detailsSer)
+        if (cachedKeys != null && cachedDetails != null) {
+            heroAbilityKeys = cachedKeys
+            abilityDetails = cachedDetails
+            return
+        }
         val heroAbilitiesJson = api.getHeroAbilities()
         val abilitiesJson = api.getAbilities()
-        heroAbilityKeys = heroAbilitiesJson.mapValues { (_, value) ->
+        val parsedKeys = heroAbilitiesJson.mapValues { (_, value) ->
             val obj = value as? JsonObject ?: return@mapValues emptyList()
             (obj["abilities"] as? JsonArray)
                 ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
                 .orEmpty()
         }
-        abilityDetails = abilitiesJson.mapNotNull { (key, value) ->
+        val parsedDetails = abilitiesJson.mapNotNull { (key, value) ->
             val obj = value as? JsonObject ?: return@mapNotNull null
             val name = obj["dname"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
             val desc = obj["desc"]?.jsonPrimitive?.contentOrNull
@@ -362,5 +387,11 @@ class WikiRepositoryImpl @Inject constructor(
             }
             key to HeroAbility(key = key, name = name, description = desc, img = img)
         }.toMap()
+        heroAbilityKeys = parsedKeys
+        abilityDetails = parsedDetails
+        runCatching {
+            cache.put("wiki_hero_ability_keys:v1", parsedKeys, keysSer)
+            cache.put("wiki_ability_details:v1", parsedDetails, detailsSer)
+        }
     }
 }

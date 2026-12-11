@@ -100,6 +100,7 @@ data class TeamSummary(
     val favorite: Boolean = false,
 )
 
+@Serializable
 data class TeamDetails(
     val summary: TeamSummary,
     val players: List<PlayerSummary> = emptyList(),
@@ -107,6 +108,7 @@ data class TeamDetails(
     val heroes: List<HeroStat> = emptyList(),
 )
 
+@Serializable
 data class PlayerSummary(
     val accountId: Long,
     val name: String,
@@ -123,6 +125,7 @@ data class PlayerSummary(
     val favorite: Boolean = false,
 )
 
+@Serializable
 data class PlayerDetails(
     val summary: PlayerSummary,
     val wins: Int? = null,
@@ -136,6 +139,7 @@ data class PlayerDetails(
     val peers: List<PeerStat> = emptyList(),
 )
 
+@Serializable
 data class PeerStat(
     val accountId: Long,
     val name: String,
@@ -384,6 +388,7 @@ data class ItemAbility(
     val description: String?,
 )
 
+@Serializable
 data class PatchNoteLine(
     val text: String,
     val indent: Int = 1,
@@ -391,11 +396,13 @@ data class PatchNoteLine(
     val aghanims: String? = null,
 )
 
+@Serializable
 data class PatchSection(
     val title: String,
     val notes: List<PatchNoteLine> = emptyList(),
 )
 
+@Serializable
 data class PatchAbilityChange(
     val abilityId: Int? = null,
     val name: String? = null,
@@ -403,6 +410,7 @@ data class PatchAbilityChange(
     val notes: List<PatchNoteLine> = emptyList(),
 )
 
+@Serializable
 data class PatchEntityChange(
     val id: Int? = null,
     val key: String,
@@ -412,6 +420,7 @@ data class PatchEntityChange(
     val abilities: List<PatchAbilityChange> = emptyList(),
 )
 
+@Serializable
 data class PatchNotes(
     val patch: String,
     val version: String?,
@@ -423,6 +432,7 @@ data class PatchNotes(
     val neutralCreeps: List<PatchEntityChange> = emptyList(),
 )
 
+@Serializable
 data class PatchHeroChange(
     val key: String,
     val heroId: Int?,
@@ -442,6 +452,7 @@ data class PatchIndexEntry(
     val itemsChanged: Int? = null,
 )
 
+@Serializable
 data class HeroStat(
     val heroId: Int,
     val games: Int,

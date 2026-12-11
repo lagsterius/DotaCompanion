@@ -743,8 +743,18 @@ private fun ConnectedBracketRow(
                             isEqualFromPrev -> null
                             else -> prevMatches.getOrNull(matchIndex * 2 + 1)
                         }
-                        val hideTeam1 = !matchRevealed && parent1 != null && !isRevealed(parent1)
-                        val hideTeam2 = !matchRevealed && parent2 != null && !isRevealed(parent2)
+                        val team1Parent = if (roundIndex == 0) {
+                            null
+                        } else {
+                            findParentForTeam(match.team1Id, match.team1Name, prevMatches) ?: parent1
+                        }
+                        val team2Parent = if (roundIndex == 0) {
+                            null
+                        } else {
+                            findParentForTeam(match.team2Id, match.team2Name, prevMatches) ?: parent2
+                        }
+                        val hideTeam1 = !matchRevealed && team1Parent != null && !isRevealed(team1Parent)
+                        val hideTeam2 = !matchRevealed && team2Parent != null && !isRevealed(team2Parent)
 
                         Box(
                             modifier = Modifier
@@ -808,6 +818,23 @@ private fun localizeRoundName(name: String): String {
         else -> null
     }
     return if (res != null) stringResource(res) else trimmed
+}
+
+private fun findParentForTeam(
+    teamId: Long?,
+    teamName: String?,
+    prevMatches: List<BracketMatch>,
+): BracketMatch? {
+    val cleanId = teamId?.takeIf { it > 0 }
+    val cleanName = teamName?.trim()?.lowercase(Locale.US)?.takeIf { it.isNotBlank() }
+    if (cleanId == null && cleanName == null) return null
+    return prevMatches.firstOrNull { p ->
+        (cleanId != null && (p.team1Id == cleanId || p.team2Id == cleanId)) ||
+            (cleanName != null && (
+                p.team1Name?.trim()?.lowercase(Locale.US) == cleanName ||
+                    p.team2Name?.trim()?.lowercase(Locale.US) == cleanName
+                ))
+    }
 }
 
 private fun formatBracketDate(epochSec: Long?): String {

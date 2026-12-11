@@ -1,10 +1,13 @@
 package com.dotacompanion.data
 
+import com.dotacompanion.domain.model.FavoriteType
 import com.dotacompanion.domain.model.LeaderboardRegion
 import com.dotacompanion.domain.model.TournamentStatus
 import com.dotacompanion.domain.repository.MatchRepository
 import com.dotacompanion.domain.repository.NewsRepository
+import com.dotacompanion.domain.repository.PlayerRepository
 import com.dotacompanion.domain.repository.PreferencesRepository
+import com.dotacompanion.domain.repository.TeamRepository
 import com.dotacompanion.domain.repository.TournamentRepository
 import com.dotacompanion.domain.repository.WikiRepository
 import java.util.concurrent.atomic.AtomicBoolean
@@ -28,6 +31,8 @@ import kotlinx.coroutines.sync.withLock
 class IdleDataPrefetcher @Inject constructor(
     private val matchRepository: MatchRepository,
     private val tournamentRepository: TournamentRepository,
+    private val teamRepository: TeamRepository,
+    private val playerRepository: PlayerRepository,
     private val wikiRepository: WikiRepository,
     private val newsRepository: NewsRepository,
     private val preferencesRepository: PreferencesRepository,
@@ -63,11 +68,19 @@ class IdleDataPrefetcher @Inject constructor(
     private suspend fun prefetchOnce() = mutex.withLock {
         matchRepository.getLiveGames()
         matchRepository.getRecentProMatches()
-        // Upcoming pulls Liquipedia tournament details — only warm when already idle/cached.
-        runCatching { matchRepository.getUpcomingProMatches() }
-        tournamentRepository.getTournaments(TournamentStatus.RUNNING)
-        if (tournamentRepository.isUsingLiquipedia()) {
-            tournamentRepository.getTournaments(TournamentStatus.UPCOMING)
+        val running = tournamentRepository.getTournaments(TournamentStatus.RUNNING)
+            .getOrDefault(emptyList())
+        // Warm top-2 active tournament details (instant open on Tournaments tab).
+        running.take(2).forEach { t ->
+            runCatching { tournamentRepository.getTournamentDetails(t.id) }
+        }
+        // Warm up to 3 favorite teams/players in background.
+        val favs = preferencesRepository.favorites.first()
+        favs.filter { it.type == FavoriteType.TEAM }.take(3).forEach { ref ->
+            ref.id.toLongOrNull()?.let { id -> runCatching { teamRepository.getTeam(id) } }
+        }
+        favs.filter { it.type == FavoriteType.PLAYER }.take(2).forEach { ref ->
+            ref.id.toLongOrNull()?.let { id -> runCatching { playerRepository.getPlayer(id) } }
         }
         wikiRepository.getLeaderboard(LeaderboardRegion.EUROPE, forceRefresh = false)
         wikiRepository.getHeroes()

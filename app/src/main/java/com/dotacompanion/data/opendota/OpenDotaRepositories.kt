@@ -46,7 +46,7 @@ class OpenDotaTournamentRepository @Inject constructor(
         runCatchingApi {
             val lookback = pastLookbackDays.coerceIn(7, 180)
             val cacheKey = "tournaments:od:${status.name}:$lookback"
-            cache.getOrFetch(cacheKey, CacheTtl.TOURNAMENTS_MS, ListSerializer(Tournament.serializer())) {
+            cache.getStaleOrFetch(cacheKey, CacheTtl.TOURNAMENTS_MS, ListSerializer(Tournament.serializer())) {
                 // OpenDota has no fixture calendar — UPCOMING tournaments stay empty by design.
                 if (status == TournamentStatus.UPCOMING) {
                     return@getOrFetch emptyList()
@@ -646,6 +646,7 @@ class CompositeTournamentRepository @Inject constructor(
 class OpenDotaTeamRepository @Inject constructor(
     private val api: OpenDotaApi,
     private val referenceCache: OpenDotaReferenceCache,
+    private val cache: ApiCacheStore,
 ) : TeamRepository {
     override suspend fun getProTeams(): Result<List<TeamSummary>> = runCatchingApi {
         referenceCache.getProTeams()
@@ -668,45 +669,47 @@ class OpenDotaTeamRepository @Inject constructor(
     }
 
     override suspend fun getTeam(teamId: Long): Result<TeamDetails> = runCatchingApi {
-        coroutineScope {
-            val teamDeferred = async { api.getTeam(teamId) }
-            val playersDeferred = async { runCatching { api.getTeamPlayers(teamId) }.getOrDefault(emptyList()) }
-            val matches = async { runCatching { api.getTeamMatches(teamId) }.getOrDefault(emptyList()) }
-            val heroes = async { runCatching { api.getTeamHeroes(teamId) }.getOrDefault(emptyList()) }
-            val prosDeferred = async { referenceCache.getProPlayersById() }
-            val team = teamDeferred.await()
-            val rawPlayers = playersDeferred.await()
-            val pros = prosDeferred.await()
+        cache.getStaleOrFetch("team_detail:v1:$teamId", CacheTtl.TEAM_DETAIL_MS, TeamDetails.serializer()) {
+            coroutineScope {
+                val teamDeferred = async { api.getTeam(teamId) }
+                val playersDeferred = async { runCatching { api.getTeamPlayers(teamId) }.getOrDefault(emptyList()) }
+                val matches = async { runCatching { api.getTeamMatches(teamId) }.getOrDefault(emptyList()) }
+                val heroes = async { runCatching { api.getTeamHeroes(teamId) }.getOrDefault(emptyList()) }
+                val prosDeferred = async { referenceCache.getProPlayersById() }
+                val team = teamDeferred.await()
+                val rawPlayers = playersDeferred.await()
+                val pros = prosDeferred.await()
 
-            val currentRaw = rawPlayers
-                .filter { it.isCurrent == true }
-                .sortedByDescending { it.gamesPlayed ?: 0 }
-            val formerRaw = rawPlayers
-                .filter { it.isCurrent == false }
-                .sortedByDescending { it.gamesPlayed ?: 0 }
-                .take(25)
+                val currentRaw = rawPlayers
+                    .filter { it.isCurrent == true }
+                    .sortedByDescending { it.gamesPlayed ?: 0 }
+                val formerRaw = rawPlayers
+                    .filter { it.isCurrent == false }
+                    .sortedByDescending { it.gamesPlayed ?: 0 }
+                    .take(25)
 
-            // Enrich current roster with full profiles so names/avatars match player cards.
-            val current = currentRaw.map { tp ->
-                async {
-                    enrichTeamPlayer(tp, isCurrent = true, pros = pros, fetchProfile = true)
+                // Enrich current roster; skip /players/{id} when /proPlayers already has name + avatar.
+                val current = currentRaw.map { tp ->
+                    async {
+                        enrichTeamPlayer(tp, isCurrent = true, pros = pros, fetchProfile = true)
+                    }
+                }.map { it.await() }
+
+                val former = formerRaw.map { tp ->
+                    enrichTeamPlayer(tp, isCurrent = false, pros = pros, fetchProfile = false)
                 }
-            }.map { it.await() }
 
-            val former = formerRaw.map { tp ->
-                enrichTeamPlayer(tp, isCurrent = false, pros = pros, fetchProfile = false)
+                val teamName = team.name ?: "Team"
+                val teamSummary = team.toSummary()
+                TeamDetails(
+                    summary = teamSummary,
+                    players = current + former,
+                    recentMatches = matches.await().take(20).map {
+                        it.toSummary(teamId, teamName)
+                    },
+                    heroes = heroes.await().take(15).map { it.toStat() },
+                )
             }
-
-            val teamName = team.name ?: "Team"
-            val teamSummary = team.toSummary()
-            TeamDetails(
-                summary = teamSummary,
-                players = current + former,
-                recentMatches = matches.await().take(20).map {
-                    it.toSummary(teamId, teamName)
-                },
-                heroes = heroes.await().take(15).map { it.toStat() },
-            )
         }
     }
 
@@ -731,7 +734,8 @@ class OpenDotaTeamRepository @Inject constructor(
     ): PlayerSummary {
         val accountId = tp.accountId ?: 0L
         val pro = pros[accountId]
-        val profile = if (fetchProfile && accountId > 0L) {
+        val hasProInfo = !pro?.name.isNullOrBlank() && !(pro?.avatarfull ?: pro?.avatar).isNullOrBlank()
+        val profile = if (fetchProfile && !hasProInfo && accountId > 0L) {
             runCatching { api.getPlayer(accountId).profile }.getOrNull()
         } else {
             null
@@ -756,6 +760,7 @@ class OpenDotaTeamRepository @Inject constructor(
 class OpenDotaPlayerRepository @Inject constructor(
     private val api: OpenDotaApi,
     private val referenceCache: OpenDotaReferenceCache,
+    private val cache: ApiCacheStore,
 ) : PlayerRepository {
     override suspend fun searchPlayers(query: String): Result<List<PlayerSummary>> = runCatchingApi {
         val proNames = referenceCache.getProNamesByAccount()
@@ -771,32 +776,34 @@ class OpenDotaPlayerRepository @Inject constructor(
     }
 
     override suspend fun getPlayer(accountId: Long): Result<PlayerDetails> = runCatchingApi {
-        coroutineScope {
-            val player = async { api.getPlayer(accountId) }
-            val wl = async { runCatching { api.getPlayerWl(accountId) }.getOrNull() }
-            val matches = async {
-                runCatching { api.getPlayerMatches(accountId, limit = 20, offset = 0) }
-                    .getOrElse { api.getPlayerRecentMatches(accountId) }
+        cache.getStaleOrFetch("player_detail:v1:$accountId", CacheTtl.PLAYER_DETAIL_MS, PlayerDetails.serializer()) {
+            coroutineScope {
+                val player = async { api.getPlayer(accountId) }
+                val wl = async { runCatching { api.getPlayerWl(accountId) }.getOrNull() }
+                val matches = async {
+                    runCatching { api.getPlayerMatches(accountId, limit = 20, offset = 0) }
+                        .getOrElse { api.getPlayerRecentMatches(accountId) }
+                }
+                val heroes = async { runCatching { api.getPlayerHeroes(accountId) }.getOrDefault(emptyList()) }
+                val peers = async { runCatching { api.getPlayerPeers(accountId) }.getOrDefault(emptyList()) }
+                val proNames = async { referenceCache.getProNamesByAccount() }
+                val proByAccount = proNames.await()
+                val profile = player.await()
+                PlayerDetails(
+                    summary = profile.toSummary().let {
+                        if (it.accountId == 0L) it.copy(accountId = accountId) else it
+                    },
+                    wins = wl.await()?.win,
+                    losses = wl.await()?.lose,
+                    rankTier = profile.rankTier,
+                    leaderboardRank = profile.leaderboardRank,
+                    recentMatches = matches.await().take(20).map { it.toSummary() },
+                    heroes = heroes.await().take(20).map { it.toStat() },
+                    peers = peers.await().take(15).map { peer ->
+                        peer.toStat(officialName = peer.accountId?.let { proByAccount[it] })
+                    },
+                )
             }
-            val heroes = async { runCatching { api.getPlayerHeroes(accountId) }.getOrDefault(emptyList()) }
-            val peers = async { runCatching { api.getPlayerPeers(accountId) }.getOrDefault(emptyList()) }
-            val proNames = async { referenceCache.getProNamesByAccount() }
-            val proByAccount = proNames.await()
-            val profile = player.await()
-            PlayerDetails(
-                summary = profile.toSummary().let {
-                    if (it.accountId == 0L) it.copy(accountId = accountId) else it
-                },
-                wins = wl.await()?.win,
-                losses = wl.await()?.lose,
-                rankTier = profile.rankTier,
-                leaderboardRank = profile.leaderboardRank,
-                recentMatches = matches.await().take(20).map { it.toSummary() },
-                heroes = heroes.await().take(20).map { it.toStat() },
-                peers = peers.await().take(15).map { peer ->
-                    peer.toStat(officialName = peer.accountId?.let { proByAccount[it] })
-                },
-            )
         }
     }
 
