@@ -22,6 +22,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.EmojiEvents
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -361,6 +363,8 @@ fun PlayoffBracketBoard(
     onOpenMatch: (Long) -> Unit,
     modifier: Modifier = Modifier,
     scoresVisible: Boolean = false,
+    revealedMatchIds: Set<String> = emptySet(),
+    onToggleMatchSpoiler: (String) -> Unit = {},
 ) {
     if (rounds.isEmpty()) return
     val sections = remember(rounds) { groupBracketSections(rounds) }
@@ -385,16 +389,20 @@ fun PlayoffBracketBoard(
                     modifier = Modifier.padding(horizontal = 4.dp),
                 )
             }
-            if (isBinaryEliminationTree(section.rounds)) {
+            if (section.rounds.size >= 2 || section.rounds.firstOrNull()?.lane == BracketLane.GRAND_FINAL) {
                 ConnectedBracketRow(
                     rounds = section.rounds,
                     scoresVisible = scoresVisible,
+                    revealedMatchIds = revealedMatchIds,
+                    onToggleMatchSpoiler = onToggleMatchSpoiler,
                     onOpenMatch = onOpenMatch,
                 )
             } else {
                 StagedBracketRow(
                     rounds = section.rounds,
                     scoresVisible = scoresVisible,
+                    revealedMatchIds = revealedMatchIds,
+                    onToggleMatchSpoiler = onToggleMatchSpoiler,
                     onOpenMatch = onOpenMatch,
                 )
             }
@@ -470,6 +478,8 @@ private val DateHeight = 18.dp
 private fun StagedBracketRow(
     rounds: List<BracketRound>,
     scoresVisible: Boolean,
+    revealedMatchIds: Set<String>,
+    onToggleMatchSpoiler: (String) -> Unit,
     onOpenMatch: (Long) -> Unit,
 ) {
     var selectedStage by rememberSaveable(rounds.size) { mutableIntStateOf(0) }
@@ -516,24 +526,17 @@ private fun StagedBracketRow(
                         modifier = Modifier.padding(horizontal = 4.dp),
                     )
                     round.matches.forEach { match ->
+                        val matchRevealed = scoresVisible || match.id in revealedMatchIds
                         Column {
-                            val dateStr = formatBracketDate(match.startTime)
-                            if (dateStr.isNotEmpty()) {
-                                Text(
-                                    dateStr,
-                                    color = DotaMuted,
-                                    fontSize = 11.sp,
-                                    textAlign = TextAlign.End,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(DateHeight)
-                                        .padding(horizontal = 4.dp),
-                                    maxLines = 1,
-                                )
-                            }
+                            BracketMatchMetaRow(
+                                dateText = formatBracketDate(match.startTime),
+                                revealed = matchRevealed,
+                                showToggle = !scoresVisible,
+                                onToggle = { onToggleMatchSpoiler(match.id) },
+                            )
                             PlayoffMatchCard(
                                 match = match,
-                                scoresVisible = scoresVisible,
+                                scoresVisible = matchRevealed,
                                 isFinalRound = round.lane == BracketLane.GRAND_FINAL,
                                 onOpenMatch = onOpenMatch,
                                 width = cardWidth,
@@ -576,30 +579,78 @@ private fun StageFilterPill(
 }
 
 @Composable
+private fun BracketMatchMetaRow(
+    dateText: String,
+    revealed: Boolean,
+    showToggle: Boolean,
+    onToggle: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(DateHeight)
+            .padding(horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.End,
+    ) {
+        if (dateText.isNotEmpty()) {
+            Text(
+                dateText,
+                color = DotaMuted,
+                fontSize = 11.sp,
+                textAlign = TextAlign.End,
+                maxLines = 1,
+                modifier = Modifier.weight(1f),
+            )
+        } else {
+            Spacer(Modifier.weight(1f))
+        }
+        if (showToggle) {
+            Spacer(Modifier.width(4.dp))
+            Icon(
+                imageVector = if (revealed) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                contentDescription = stringResource(
+                    if (revealed) R.string.hide_scores else R.string.show_scores,
+                ),
+                tint = DotaGold.copy(alpha = if (revealed) 0.9f else 0.65f),
+                modifier = Modifier
+                    .size(15.dp)
+                    .clickable(onClick = onToggle),
+            )
+        }
+    }
+}
+
+@Composable
 private fun ConnectedBracketRow(
     rounds: List<BracketRound>,
     scoresVisible: Boolean,
+    revealedMatchIds: Set<String>,
+    onToggleMatchSpoiler: (String) -> Unit,
     onOpenMatch: (Long) -> Unit,
 ) {
     if (rounds.isEmpty()) return
     val density = LocalDensity.current
-    val firstCount = rounds.first().matches.size.coerceAtLeast(1)
+    val maxSlots = rounds.maxOf { it.matches.size }.coerceAtLeast(1)
     val slotStep = MatchCardHeight + DateHeight + 12.dp
-    val boardHeight = HeaderHeight + DateHeight +
-        slotStep * firstCount - 12.dp
+    val totalSlotsHeight = slotStep * maxSlots
+    val boardHeight = HeaderHeight + totalSlotsHeight + 8.dp
 
     val cardH = with(density) { MatchCardHeight.toPx() }
     val dateH = with(density) { DateHeight.toPx() }
     val headerH = with(density) { HeaderHeight.toPx() }
-    val stepPx = with(density) { slotStep.toPx() }
+    val totalSlotsPx = with(density) { totalSlotsHeight.toPx() }
     val cardW = with(density) { MatchCardWidth.toPx() }
     val gapPx = with(density) { RoundGap.toPx() }
 
     fun matchCenterY(roundIndex: Int, matchIndex: Int): Float {
-        val stride = 1 shl roundIndex
-        val firstCenter = headerH + dateH + cardH / 2f + (stride - 1) * stepPx / 2f
-        return firstCenter + matchIndex * stride * stepPx
+        val count = rounds[roundIndex].matches.size.coerceAtLeast(1)
+        val rowStep = totalSlotsPx / count
+        return headerH + rowStep * matchIndex + rowStep / 2f + dateH / 2f
     }
+
+    fun isRevealed(match: BracketMatch): Boolean =
+        scoresVisible || match.id in revealedMatchIds
 
     Box(
         Modifier
@@ -613,27 +664,37 @@ private fun ConnectedBracketRow(
             for (r in 0 until rounds.lastIndex) {
                 val left = rounds[r]
                 val nextCount = rounds[r + 1].matches.size
+                val isEqualRound = left.matches.size == nextCount
                 for (i in 0 until nextCount) {
-                    val topIdx = i * 2
-                    val botIdx = i * 2 + 1
-                    if (topIdx >= left.matches.size) continue
                     val x0 = (r + 1) * (cardW + gapPx) - gapPx
                     val x1 = (r + 1) * (cardW + gapPx)
-                    val yTop = matchCenterY(r, topIdx)
-                    val yBot = if (botIdx < left.matches.size) matchCenterY(r, botIdx) else yTop
                     val yMid = matchCenterY(r + 1, i)
-                    val path = Path().apply {
-                        moveTo(x0, yTop)
-                        lineTo(x0 + gapPx * 0.45f, yTop)
-                        lineTo(x0 + gapPx * 0.45f, yMid)
-                        lineTo(x1, yMid)
-                        if (botIdx < left.matches.size) {
-                            moveTo(x0, yBot)
-                            lineTo(x0 + gapPx * 0.45f, yBot)
-                            lineTo(x0 + gapPx * 0.45f, yMid)
+                    if (isEqualRound) {
+                        val yLeft = matchCenterY(r, i)
+                        val path = Path().apply {
+                            moveTo(x0, yLeft)
+                            lineTo(x1, yMid)
                         }
+                        drawPath(path, color = lineColor, style = stroke)
+                    } else {
+                        val topIdx = i * 2
+                        val botIdx = i * 2 + 1
+                        if (topIdx >= left.matches.size) continue
+                        val yTop = matchCenterY(r, topIdx)
+                        val yBot = if (botIdx < left.matches.size) matchCenterY(r, botIdx) else yTop
+                        val path = Path().apply {
+                            moveTo(x0, yTop)
+                            lineTo(x0 + gapPx * 0.45f, yTop)
+                            lineTo(x0 + gapPx * 0.45f, yMid)
+                            lineTo(x1, yMid)
+                            if (botIdx < left.matches.size) {
+                                moveTo(x0, yBot)
+                                lineTo(x0 + gapPx * 0.45f, yBot)
+                                lineTo(x0 + gapPx * 0.45f, yMid)
+                            }
+                        }
+                        drawPath(path, color = lineColor, style = stroke)
                     }
-                    drawPath(path, color = lineColor, style = stroke)
                 }
             }
         }
@@ -648,6 +709,11 @@ private fun ConnectedBracketRow(
                     roundIndex % 2 == 1 -> DotaPanel.copy(alpha = 0.45f)
                     else -> Color.Transparent
                 }
+                val count = round.matches.size.coerceAtLeast(1)
+                val rowHeightDp = totalSlotsHeight / count
+                val prevMatches = if (roundIndex > 0) rounds[roundIndex - 1].matches else emptyList()
+                val isEqualFromPrev = prevMatches.size == round.matches.size
+
                 Column(
                     modifier = Modifier
                         .width(MatchCardWidth)
@@ -666,31 +732,42 @@ private fun ConnectedBracketRow(
                             .padding(horizontal = 4.dp),
                     )
                     round.matches.forEachIndexed { matchIndex, match ->
-                        val stride = 1 shl roundIndex
-                        val topPad = if (matchIndex == 0) {
-                            ((stride - 1) * slotStep.value / 2f).dp
-                        } else {
-                            ((stride - 1) * slotStep.value).dp
+                        val matchRevealed = isRevealed(match)
+                        val parent1 = when {
+                            roundIndex == 0 -> null
+                            isEqualFromPrev -> prevMatches.getOrNull(matchIndex)
+                            else -> prevMatches.getOrNull(matchIndex * 2)
                         }
-                        Column(Modifier.padding(top = topPad)) {
-                            Text(
-                                formatBracketDate(match.startTime),
-                                color = DotaMuted,
-                                fontSize = 11.sp,
-                                textAlign = TextAlign.End,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(DateHeight)
-                                    .padding(horizontal = 4.dp),
-                                maxLines = 1,
-                            )
-                            PlayoffMatchCard(
-                                match = match,
-                                scoresVisible = scoresVisible,
-                                hideAdvancingTeams = !scoresVisible && roundIndex > 0,
-                                isFinalRound = isGrandFinal,
-                                onOpenMatch = onOpenMatch,
-                            )
+                        val parent2 = when {
+                            roundIndex == 0 -> null
+                            isEqualFromPrev -> null
+                            else -> prevMatches.getOrNull(matchIndex * 2 + 1)
+                        }
+                        val hideTeam1 = !matchRevealed && parent1 != null && !isRevealed(parent1)
+                        val hideTeam2 = !matchRevealed && parent2 != null && !isRevealed(parent2)
+
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(rowHeightDp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Column {
+                                BracketMatchMetaRow(
+                                    dateText = formatBracketDate(match.startTime),
+                                    revealed = matchRevealed,
+                                    showToggle = !scoresVisible,
+                                    onToggle = { onToggleMatchSpoiler(match.id) },
+                                )
+                                PlayoffMatchCard(
+                                    match = match,
+                                    scoresVisible = matchRevealed,
+                                    hideTeam1 = hideTeam1,
+                                    hideTeam2 = hideTeam2,
+                                    isFinalRound = isGrandFinal,
+                                    onOpenMatch = onOpenMatch,
+                                )
+                            }
                         }
                     }
                 }
@@ -743,7 +820,8 @@ private fun PlayoffMatchCard(
     match: BracketMatch,
     scoresVisible: Boolean,
     onOpenMatch: (Long) -> Unit,
-    hideAdvancingTeams: Boolean = false,
+    hideTeam1: Boolean = false,
+    hideTeam2: Boolean = false,
     isFinalRound: Boolean = false,
     width: Dp = MatchCardWidth,
 ) {
@@ -767,8 +845,8 @@ private fun PlayoffMatchCard(
         verticalArrangement = Arrangement.SpaceEvenly,
     ) {
         PlayoffTeamLine(
-            name = if (hideAdvancingTeams) tbd else (match.team1Name ?: tbd),
-            logoUrl = if (hideAdvancingTeams) null else match.team1LogoUrl,
+            name = if (hideTeam1) tbd else (match.team1Name ?: tbd),
+            logoUrl = if (hideTeam1) null else match.team1LogoUrl,
             score = if (scoresVisible) match.team1Score else null,
             won = scoresVisible && match.winner == 1,
             dimmed = hasWinner && match.winner != 1,
@@ -781,8 +859,8 @@ private fun PlayoffMatchCard(
                 .background(DotaHairline.copy(alpha = 0.6f)),
         )
         PlayoffTeamLine(
-            name = if (hideAdvancingTeams) tbd else (match.team2Name ?: tbd),
-            logoUrl = if (hideAdvancingTeams) null else match.team2LogoUrl,
+            name = if (hideTeam2) tbd else (match.team2Name ?: tbd),
+            logoUrl = if (hideTeam2) null else match.team2LogoUrl,
             score = if (scoresVisible) match.team2Score else null,
             won = scoresVisible && match.winner == 2,
             dimmed = hasWinner && match.winner != 2,

@@ -592,7 +592,7 @@ class CompositeTournamentRepository @Inject constructor(
             .replace("::", "/")
             .replace('+', ' ')
             .trim()
-        val cacheKey = "tournament_detail:od-primary:v6:$pageId"
+        val cacheKey = "tournament_detail:od-primary:v7:$pageId"
         val detailSer = TournamentDetails.serializer()
         runCatching {
             val stale = cache.getStale(cacheKey, detailSer)

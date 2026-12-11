@@ -221,11 +221,54 @@ object BracketBuilder {
         if (playoffSeries.size in 4..24) {
             tryDoubleElimination(playoffSeries)?.let { return it }
         }
-        // Only show flat playoff stage if it is actually playoff-sized (not a huge group stage).
-        return if (playoffSeries.size <= 16) {
-            listOf(BracketRound(name = "Playoffs", matches = playoffSeries, lane = BracketLane.MAIN))
-        } else {
-            emptyList()
+        // Only show playoff bracket if it is actually playoff-sized (not a huge group stage).
+        if (playoffSeries.size > 16) return emptyList()
+        return groupIntoProgressionRounds(playoffSeries, lane = BracketLane.MAIN, labelFinal = true)
+    }
+
+    /**
+     * Groups chronologically ordered series into bracket rounds by team progression:
+     * a series goes into round = max(lastRound(team1), lastRound(team2)) + 1.
+     * Works for both complete and in-progress single/double-elimination brackets.
+     */
+    private fun groupIntoProgressionRounds(
+        matches: List<BracketMatch>,
+        lane: BracketLane,
+        labelFinal: Boolean,
+        roundPrefix: String? = null,
+    ): List<BracketRound> {
+        val sorted = matches.sortedBy { it.startTime ?: 0L }
+        val lastRoundByTeam = mutableMapOf<String, Int>()
+        val byRound = sortedMapOf<Int, MutableList<BracketMatch>>()
+
+        for (m in sorted) {
+            val k1 = teamKey(m.team1Id, m.team1Name)
+            val k2 = teamKey(m.team2Id, m.team2Name)
+            val r1 = k1?.let { lastRoundByTeam[it] } ?: -1
+            val r2 = k2?.let { lastRoundByTeam[it] } ?: -1
+            val r = maxOf(r1, r2) + 1
+            byRound.getOrPut(r) { mutableListOf() }.add(m)
+            if (k1 != null) lastRoundByTeam[k1] = r
+            if (k2 != null) lastRoundByTeam[k2] = r
+        }
+
+        val roundsList = byRound.values.toList()
+        val count = roundsList.size
+        val labels = if (roundPrefix == null) roundLabels(count) else null
+
+        return roundsList.mapIndexed { idx, list ->
+            val isLast = idx == count - 1
+            val name = when {
+                roundPrefix != null && isLast && count > 1 && list.size == 1 -> "$roundPrefix Final"
+                roundPrefix != null -> "$roundPrefix Round ${idx + 1}"
+                else -> labels?.getOrElse(idx) { "Round ${idx + 1}" } ?: "Round ${idx + 1}"
+            }
+            val roundLane = if (labelFinal && isLast && count >= 2 && list.size == 1) {
+                BracketLane.GRAND_FINAL
+            } else {
+                lane
+            }
+            BracketRound(name = name, matches = list, lane = roundLane)
         }
     }
 
@@ -324,27 +367,18 @@ object BracketBuilder {
 
         val result = mutableListOf<BracketRound>()
 
-        // Upper bracket rounds (try bottom-up tree, else single UB section)
+        // Upper bracket rounds (try bottom-up tree, else progression rounds)
         val ubRounds = tryBottomUpSingleElimination(upper)?.mapIndexed { idx, r ->
-            val name = if (idx == 0 && upper.size > 1) r.name else if (r.lane == BracketLane.GRAND_FINAL) "Upper Final" else r.name
+            val name = if (r.lane == BracketLane.GRAND_FINAL) "Upper Final" else r.name
             r.copy(name = name, lane = BracketLane.UPPER)
-        } ?: listOf(BracketRound(name = "Upper Bracket", matches = upper, lane = BracketLane.UPPER))
+        } ?: groupIntoProgressionRounds(upper, lane = BracketLane.UPPER, labelFinal = false, roundPrefix = "Upper")
         result += ubRounds
 
-        // Lower bracket rounds (chunk or group by progression)
-        val lbRounds = if (lower.size <= 4) {
-            listOf(BracketRound(name = "Lower Bracket", matches = lower, lane = BracketLane.LOWER))
-        } else {
-            val lbTree = tryBottomUpSingleElimination(lower)?.map { r ->
-                val name = if (r.lane == BracketLane.GRAND_FINAL) "Lower Final" else r.name
-                r.copy(name = name, lane = BracketLane.LOWER)
-            }
-            lbTree ?: lower.chunked(4).mapIndexed { idx, chunk ->
-                val isLastLb = (idx + 1) * 4 >= lower.size
-                val label = if (isLastLb && chunk.size == 1) "Lower Final" else "Lower Round ${idx + 1}"
-                BracketRound(name = label, matches = chunk, lane = BracketLane.LOWER)
-            }
-        }
+        // Lower bracket rounds (progression rounds preserve 4->4->2->2->1 structure cleanly)
+        val lbRounds = tryBottomUpSingleElimination(lower)?.map { r ->
+            val name = if (r.lane == BracketLane.GRAND_FINAL) "Lower Final" else r.name
+            r.copy(name = name, lane = BracketLane.LOWER)
+        } ?: groupIntoProgressionRounds(lower, lane = BracketLane.LOWER, labelFinal = false, roundPrefix = "Lower")
         result += lbRounds
 
         grandFinal?.let { gf ->

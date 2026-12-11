@@ -1,6 +1,7 @@
 package com.dotacompanion.ui.tournaments
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -291,6 +293,10 @@ private fun TournamentDetailContent(
         )
     }
     val stageTab = TournamentStageTab.entries.getOrElse(stageOrdinal) { TournamentStageTab.GROUP }
+    var revealedMatchIds by remember(d.tournament.id) { mutableStateOf(emptySet<String>()) }
+    val toggleMatchSpoiler: (String) -> Unit = { id ->
+        revealedMatchIds = if (id in revealedMatchIds) revealedMatchIds - id else revealedMatchIds + id
+    }
     val live = remember(d.matches) { d.matches.filter { it.lifecycle == MatchLifecycle.LIVE } }
     val upcoming = remember(d.matches) { d.matches.filter { it.lifecycle == MatchLifecycle.UPCOMING } }
     val past = remember(d.matches) { d.matches.filter { it.lifecycle == MatchLifecycle.PAST } }
@@ -411,6 +417,8 @@ private fun TournamentDetailContent(
                                 PlayoffBracketBoard(
                                     rounds = d.bracket,
                                     scoresVisible = scoresVisible,
+                                    revealedMatchIds = revealedMatchIds,
+                                    onToggleMatchSpoiler = toggleMatchSpoiler,
                                     onOpenMatch = onOpenMatch,
                                 )
                             }
@@ -432,7 +440,14 @@ private fun TournamentDetailContent(
                                 key = { "live-${it.matchId}-${it.radiantName}" },
                                 contentType = { "match" },
                             ) { match ->
-                                TournamentMatchRow(match, scoresVisible, onOpenMatch)
+                                val mKey = "m-${match.matchId}"
+                                TournamentMatchRow(
+                                    match = match,
+                                    scoresVisible = scoresVisible || mKey in revealedMatchIds,
+                                    showSpoilerToggle = !scoresVisible,
+                                    onToggleSpoiler = { toggleMatchSpoiler(mKey) },
+                                    onOpenMatch = onOpenMatch,
+                                )
                             }
                         }
                         if (upcoming.isNotEmpty()) {
@@ -442,7 +457,13 @@ private fun TournamentDetailContent(
                                 key = { "up-${it.matchId}-${it.radiantName}-${it.startTime}" },
                                 contentType = { "match" },
                             ) { match ->
-                                TournamentMatchRow(match, scoresVisible, onOpenMatch)
+                                TournamentMatchRow(
+                                    match = match,
+                                    scoresVisible = false,
+                                    showSpoilerToggle = false,
+                                    onToggleSpoiler = {},
+                                    onOpenMatch = onOpenMatch,
+                                )
                             }
                         }
                         if (past.isNotEmpty()) {
@@ -452,7 +473,14 @@ private fun TournamentDetailContent(
                                 key = { "past-${it.matchId}-${it.startTime}" },
                                 contentType = { "match" },
                             ) { match ->
-                                TournamentMatchRow(match, scoresVisible, onOpenMatch)
+                                val mKey = "m-${match.matchId}"
+                                TournamentMatchRow(
+                                    match = match,
+                                    scoresVisible = scoresVisible || mKey in revealedMatchIds,
+                                    showSpoilerToggle = !scoresVisible,
+                                    onToggleSpoiler = { toggleMatchSpoiler(mKey) },
+                                    onOpenMatch = onOpenMatch,
+                                )
                             }
                         }
                     }
@@ -578,6 +606,8 @@ private fun TournamentSummaryHeader(
 private fun TournamentMatchRow(
     match: MatchSummary,
     scoresVisible: Boolean,
+    showSpoilerToggle: Boolean = false,
+    onToggleSpoiler: () -> Unit = {},
     onOpenMatch: (Long) -> Unit,
 ) {
     val radiant = match.radiantName ?: stringResource(R.string.radiant)
@@ -589,20 +619,54 @@ private fun TournamentMatchRow(
     DotaPanel(
         onClick = { if (match.matchId > 0) onOpenMatch(match.matchId) },
     ) {
-        when (match.lifecycle) {
-            MatchLifecycle.LIVE -> {
-                Text("LIVE", color = DotaGold, style = MaterialTheme.typography.labelLarge)
-                Spacer(Modifier.height(8.dp))
+        if (match.lifecycle == MatchLifecycle.LIVE || match.lifecycle == MatchLifecycle.UPCOMING || showSpoilerToggle) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                when (match.lifecycle) {
+                    MatchLifecycle.LIVE -> {
+                        Text("LIVE", color = DotaGold, style = MaterialTheme.typography.labelLarge)
+                    }
+                    MatchLifecycle.UPCOMING -> {
+                        Text(
+                            formatMatchSchedule(match.startTime),
+                            color = DotaMuted,
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
+                    MatchLifecycle.PAST -> {
+                        val isSeries = match.seriesRadiantWins != null && match.seriesDireWins != null
+                        Text(
+                            buildString {
+                                if (!isSeries) {
+                                    match.duration?.let { append(formatDuration(it)) }
+                                }
+                                match.startTime?.let { ts ->
+                                    if (isNotEmpty()) append("  ·  ")
+                                    append(formatMatchSchedule(ts))
+                                }
+                            },
+                            color = DotaMuted,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+                if (showSpoilerToggle) {
+                    Icon(
+                        imageVector = if (scoresVisible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                        contentDescription = stringResource(
+                            if (scoresVisible) R.string.hide_scores else R.string.show_scores,
+                        ),
+                        tint = DotaGold.copy(alpha = if (scoresVisible) 0.9f else 0.7f),
+                        modifier = Modifier
+                            .size(18.dp)
+                            .clickable(onClick = onToggleSpoiler),
+                    )
+                }
             }
-            MatchLifecycle.UPCOMING -> {
-                Text(
-                    formatMatchSchedule(match.startTime),
-                    color = DotaMuted,
-                    style = MaterialTheme.typography.labelLarge,
-                )
-                Spacer(Modifier.height(8.dp))
-            }
-            MatchLifecycle.PAST -> Unit
+            Spacer(Modifier.height(6.dp))
         }
         com.dotacompanion.ui.components.MatchTeamScoreLine(
             name = radiant,
@@ -627,21 +691,23 @@ private fun TournamentMatchRow(
                 )
             }
             MatchLifecycle.PAST -> {
-                val isSeries = match.seriesRadiantWins != null && match.seriesDireWins != null
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    buildString {
-                        if (!isSeries) {
-                            match.duration?.let { append(formatDuration(it)) }
-                        }
-                        match.startTime?.let { ts ->
-                            if (isNotEmpty()) append("  ·  ")
-                            append(formatMatchSchedule(ts))
-                        }
-                    },
-                    color = DotaMuted,
-                    style = MaterialTheme.typography.bodyMedium,
-                )
+                if (!showSpoilerToggle) {
+                    val isSeries = match.seriesRadiantWins != null && match.seriesDireWins != null
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        buildString {
+                            if (!isSeries) {
+                                match.duration?.let { append(formatDuration(it)) }
+                            }
+                            match.startTime?.let { ts ->
+                                if (isNotEmpty()) append("  ·  ")
+                                append(formatMatchSchedule(ts))
+                            }
+                        },
+                        color = DotaMuted,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
             }
             MatchLifecycle.UPCOMING -> Unit
         }
