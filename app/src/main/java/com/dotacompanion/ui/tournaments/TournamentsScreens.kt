@@ -308,7 +308,7 @@ private fun TournamentDetailContent(
     val indicatorTab = visualDetailTab.coerceIn(0, tabLabels.lastIndex)
 
     Column(Modifier.fillMaxSize()) {
-        TournamentSummaryHeader(d = d)
+        TournamentSummaryHeader(d = d, scoresVisible = scoresVisible)
         TabRow(
             selectedTabIndex = indicatorTab,
             containerColor = Color.Transparent,
@@ -326,7 +326,7 @@ private fun TournamentDetailContent(
         ) {
             tabLabels.forEachIndexed { index, labelRes ->
                 val countSuffix = when (index) {
-                    1 -> d.matches.size.takeIf { it > 0 }?.let { " ($it)" }.orEmpty()
+                    1 -> if (scoresVisible) d.matches.size.takeIf { it > 0 }?.let { " ($it)" }.orEmpty() else ""
                     2 -> d.teams.size.takeIf { it > 0 }?.let { " ($it)" }.orEmpty()
                     else -> ""
                 }
@@ -517,7 +517,10 @@ private fun TournamentDetailContent(
 }
 
 @Composable
-private fun TournamentSummaryHeader(d: com.dotacompanion.domain.model.TournamentDetails) {
+private fun TournamentSummaryHeader(
+    d: com.dotacompanion.domain.model.TournamentDetails,
+    scoresVisible: Boolean,
+) {
     val statusLabel = when (d.tournament.status) {
         TournamentStatus.RUNNING -> stringResource(R.string.tournament_status_running)
         TournamentStatus.UPCOMING -> stringResource(R.string.tournament_status_upcoming)
@@ -557,7 +560,7 @@ private fun TournamentSummaryHeader(d: com.dotacompanion.domain.model.Tournament
         val subtitle = buildList {
             d.tournament.tier?.takeIf { it.isNotBlank() }?.let { add("${stringResource(R.string.tier)}: $it") }
             if (d.teams.isNotEmpty()) add("${stringResource(R.string.teams)}: ${d.teams.size}")
-            if (d.matches.isNotEmpty()) add("${stringResource(R.string.matches)}: ${d.matches.size}")
+            if (scoresVisible && d.matches.isNotEmpty()) add("${stringResource(R.string.matches)}: ${d.matches.size}")
         }.joinToString("  ·  ")
         if (subtitle.isNotBlank()) {
             Text(

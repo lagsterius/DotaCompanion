@@ -337,7 +337,7 @@ private fun GroupStandingRow(
             overflow = TextOverflow.Ellipsis,
             style = MaterialTheme.typography.bodyMedium,
         )
-        StatCell(row.matchesPlayed?.toString() ?: "—", 28.dp)
+        StatCell(if (scoresVisible) row.matchesPlayed?.toString() ?: "—" else "•", 28.dp)
         StatCell(if (scoresVisible) row.wins?.toString() ?: "—" else "•", 28.dp)
         StatCell(if (scoresVisible) row.losses?.toString() ?: "—" else "•", 28.dp)
         StatCell(if (scoresVisible) row.points ?: "—" else "•", 32.dp)
