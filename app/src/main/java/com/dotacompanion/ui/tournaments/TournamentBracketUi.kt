@@ -8,6 +8,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -51,6 +53,7 @@ import com.dotacompanion.domain.model.BracketLane
 import com.dotacompanion.domain.model.BracketMatch
 import com.dotacompanion.domain.model.BracketRound
 import com.dotacompanion.domain.model.StandingRow
+import com.dotacompanion.domain.model.StandingZone
 import com.dotacompanion.ui.components.ThumbAsyncImage
 import com.dotacompanion.ui.theme.DotaButtonBorder
 import com.dotacompanion.ui.theme.DotaButtonFill
@@ -137,6 +140,7 @@ private fun StageChip(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun GroupStageTable(
     standings: List<StandingRow>,
@@ -146,6 +150,19 @@ fun GroupStageTable(
 ) {
     val displayRows = remember(standings, scoresVisible) {
         if (scoresVisible) standings else standings.sortedBy { it.teamName.lowercase(Locale.US) }
+    }
+    val presentZones = remember(standings, scoresVisible) {
+        if (!scoresVisible) {
+            emptySet()
+        } else {
+            standings.mapNotNull { row ->
+                row.zone ?: when (row.advancing) {
+                    true -> StandingZone.ADVANCING_UPPER
+                    false -> StandingZone.ELIMINATED
+                    null -> null
+                }
+            }.toSet()
+        }
     }
     Column(modifier.fillMaxWidth()) {
         Row(
@@ -169,6 +186,59 @@ fun GroupStageTable(
         displayRows.forEach { row ->
             GroupStandingRow(row = row, scoresVisible = scoresVisible, onOpenTeam = onOpenTeam)
         }
+        if (presentZones.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            FlowRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (StandingZone.ADVANCING_UPPER in presentZones) {
+                    StandingLegendItem(
+                        color = DotaRadiant,
+                        label = stringResource(R.string.standing_zone_upper),
+                    )
+                }
+                if (StandingZone.ADVANCING_LOWER in presentZones) {
+                    StandingLegendItem(
+                        color = DotaGold,
+                        label = stringResource(R.string.standing_zone_lower),
+                    )
+                }
+                if (StandingZone.UNDECIDED in presentZones) {
+                    StandingLegendItem(
+                        color = DotaMuted,
+                        label = stringResource(R.string.standing_zone_undecided),
+                    )
+                }
+                if (StandingZone.ELIMINATED in presentZones) {
+                    StandingLegendItem(
+                        color = DotaDire,
+                        label = stringResource(R.string.standing_zone_eliminated),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StandingLegendItem(color: Color, label: String) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            Modifier
+                .size(10.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(color),
+        )
+        Spacer(Modifier.width(6.dp))
+        Text(
+            label,
+            color = DotaMuted,
+            style = MaterialTheme.typography.bodySmall,
+        )
     }
 }
 
@@ -189,15 +259,29 @@ private fun GroupStandingRow(
     scoresVisible: Boolean,
     onOpenTeam: (Long) -> Unit,
 ) {
-    val barColor = if (!scoresVisible) {
-        Color.Transparent
+    val resolvedZone = if (!scoresVisible) {
+        null
     } else {
-        when (row.advancing) {
-            true -> DotaRadiant
-            false -> DotaDire
-            null -> Color.Transparent
+        row.zone ?: when (row.advancing) {
+            true -> StandingZone.ADVANCING_UPPER
+            false -> StandingZone.ELIMINATED
+            null -> null
         }
     }
+    val barColor = when (resolvedZone) {
+        StandingZone.ADVANCING_UPPER -> DotaRadiant
+        StandingZone.ADVANCING_LOWER -> DotaGold
+        StandingZone.ELIMINATED -> DotaDire
+        StandingZone.UNDECIDED -> DotaMuted.copy(alpha = 0.5f)
+        null -> Color.Transparent
+    }
+    val rowBg = when (resolvedZone) {
+        StandingZone.ADVANCING_UPPER -> DotaRadiant.copy(alpha = 0.08f)
+        StandingZone.ADVANCING_LOWER -> DotaGold.copy(alpha = 0.07f)
+        StandingZone.ELIMINATED -> DotaDire.copy(alpha = 0.08f)
+        else -> DotaPanel
+    }
+    val nameColor = if (resolvedZone == StandingZone.ELIMINATED) DotaCream.copy(alpha = 0.65f) else DotaCream
     val teamId = row.teamId?.toLongOrNull()?.takeIf { it > 0 }
     Row(
         modifier = Modifier
@@ -205,6 +289,7 @@ private fun GroupStandingRow(
             .padding(vertical = 3.dp)
             .clip(RectangleShape)
             .background(DotaPanel)
+            .background(rowBg)
             .then(
                 if (teamId != null) Modifier.clickable { onOpenTeam(teamId) } else Modifier,
             )
@@ -219,7 +304,7 @@ private fun GroupStandingRow(
         )
         Text(
             if (scoresVisible) row.place else "•",
-            color = DotaCream,
+            color = nameColor,
             modifier = Modifier
                 .width(28.dp)
                 .padding(start = 6.dp),
@@ -236,7 +321,7 @@ private fun GroupStandingRow(
         )
         Text(
             row.teamName,
-            color = DotaCream,
+            color = nameColor,
             modifier = Modifier
                 .weight(1f)
                 .padding(horizontal = 8.dp),
@@ -611,6 +696,10 @@ private fun localizeRoundName(name: String): String {
     val stageMatch = Regex("""^stage\s+(\d+)$""").matchEntire(key)
     if (stageMatch != null) {
         return stringResource(R.string.tournament_stage_numbered, stageMatch.groupValues[1])
+    }
+    val lowerRoundMatch = Regex("""^lower\s+round\s+(\d+)$""").matchEntire(key)
+    if (lowerRoundMatch != null) {
+        return stringResource(R.string.round_lower_numbered, lowerRoundMatch.groupValues[1])
     }
     val res = when {
         key == "group stage" -> R.string.tournament_stage_group

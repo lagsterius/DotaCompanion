@@ -105,7 +105,12 @@
     <string name="round_final">Финал</string>
     <string name="round_upper_bracket">Верхняя сетка</string>
     <string name="round_lower_bracket">Нижняя сетка</string>
+    <string name="round_lower_numbered">Нижняя сетка · Раунд %1$s</string>
     <string name="round_upper_final">Финал верхней сетки</string>
+    <string name="standing_zone_upper">Проходят / Верхняя сетка</string>
+    <string name="standing_zone_lower">Нижняя сетка / Остаются</string>
+    <string name="standing_zone_eliminated">Вылетают</string>
+    <string name="standing_zone_undecided">В борьбе</string>
     <string name="round_lower_final">Финал нижней сетки</string>
     <string name="round_semifinals">Полуфинал</string>
     <string name="round_quarterfinals">1/4 финала</string>

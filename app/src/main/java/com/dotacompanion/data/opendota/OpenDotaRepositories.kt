@@ -10,6 +10,7 @@ import com.dotacompanion.domain.model.MatchSummary
 import com.dotacompanion.domain.model.PlayerDetails
 import com.dotacompanion.domain.model.PlayerSummary
 import com.dotacompanion.domain.model.StandingRow
+import com.dotacompanion.domain.model.StandingZone
 import com.dotacompanion.domain.model.TeamDetails
 import com.dotacompanion.domain.model.TeamSummary
 import com.dotacompanion.domain.model.Tournament
@@ -287,8 +288,21 @@ class OpenDotaTournamentRepository @Inject constructor(
                 team.copy(name = resolvedName, logoUrl = resolvedLogo)
             }
 
-            val standings = buildStandings(past, teamLogoById)
-            val bracket = BracketBuilder.fromLeagueMatches(matchList, teamLogoById)
+            val bracketAnalysis = BracketBuilder.analyzeLeagueMatches(matchList, teamLogoById)
+            val groupMatches = if (bracketAnalysis.hasSeparatePlayoffs) {
+                past.filter { it.matchId in bracketAnalysis.groupStageMatchIds }.ifEmpty { past }
+            } else {
+                past
+            }
+            val isGroupFinished = derivedStatus == TournamentStatus.PAST || bracketAnalysis.hasSeparatePlayoffs
+            val standings = buildStandings(
+                past = groupMatches,
+                teamLogoById = teamLogoById,
+                isGroupFinished = isGroupFinished,
+                playoffTeamIds = if (bracketAnalysis.hasSeparatePlayoffs) bracketAnalysis.playoffTeamIds else emptySet(),
+                upperBracketTeamIds = if (bracketAnalysis.hasSeparatePlayoffs) bracketAnalysis.upperBracketTeamIds else emptySet(),
+            )
+            val bracket = bracketAnalysis.rounds
 
             val baseTournament = l?.toTournament(derivedStatus)
                 ?: Tournament(
@@ -317,6 +331,9 @@ class OpenDotaTournamentRepository @Inject constructor(
     private fun buildStandings(
         past: List<MatchSummary>,
         teamLogoById: Map<Long, String> = emptyMap(),
+        isGroupFinished: Boolean = true,
+        playoffTeamIds: Set<Long> = emptySet(),
+        upperBracketTeamIds: Set<Long> = emptySet(),
     ): List<StandingRow> {
         data class Rec(
             var teamId: Long? = null,
@@ -326,28 +343,33 @@ class OpenDotaTournamentRepository @Inject constructor(
             var losses: Int = 0,
         )
         val table = linkedMapOf<String, Rec>()
-        fun upsertTeam(id: Long?, name: String?, logo: String?): Rec? {
+        val pairGamesCount = mutableMapOf<Pair<String, String>, Int>()
+
+        fun upsertTeam(id: Long?, name: String?, logo: String?): Pair<String, Rec>? {
             val cleanId = id?.takeIf { it > 0 }
             val cleanName = name?.trim()?.takeIf { it.isNotBlank() }
                 ?: cleanId?.let { "Team $it" }
                 ?: return null
             val key = cleanId?.let { "id:$it" } ?: "name:${cleanName.lowercase(java.util.Locale.US)}"
-            return table.getOrPut(key) {
+            val rec = table.getOrPut(key) {
                 Rec(
                     teamId = cleanId,
                     name = cleanName,
                     logoUrl = cleanId?.let { teamLogoById[it] } ?: logo ?: teamLogoUrl(cleanId, null),
                 )
-            }.also { rec ->
-                if (rec.teamId == null && cleanId != null) rec.teamId = cleanId
-                if (rec.logoUrl.isNullOrBlank()) {
-                    rec.logoUrl = cleanId?.let { teamLogoById[it] } ?: logo ?: teamLogoUrl(cleanId, null)
+            }.also { r ->
+                if (r.teamId == null && cleanId != null) r.teamId = cleanId
+                if (r.logoUrl.isNullOrBlank()) {
+                    r.logoUrl = cleanId?.let { teamLogoById[it] } ?: logo ?: teamLogoUrl(cleanId, null)
                 }
             }
+            return key to rec
         }
         past.forEach { m ->
-            val a = upsertTeam(m.radiantTeamId, m.radiantName, m.radiantLogoUrl) ?: return@forEach
-            val b = upsertTeam(m.direTeamId, m.direName, m.direLogoUrl) ?: return@forEach
+            val (keyA, a) = upsertTeam(m.radiantTeamId, m.radiantName, m.radiantLogoUrl) ?: return@forEach
+            val (keyB, b) = upsertTeam(m.direTeamId, m.direName, m.direLogoUrl) ?: return@forEach
+            val pairKey = if (keyA <= keyB) keyA to keyB else keyB to keyA
+            pairGamesCount[pairKey] = (pairGamesCount[pairKey] ?: 0) + 1
             when (m.radiantWin) {
                 true -> {
                     a.wins++
@@ -360,28 +382,133 @@ class OpenDotaTournamentRepository @Inject constructor(
                 null -> Unit
             }
         }
-        val rows = table.values
+        val sorted = table.values
             .sortedWith(
                 compareByDescending<Rec> { it.wins }
-                    .thenBy { it.losses },
+                    .thenBy { it.losses }
+                    .thenBy { it.name.lowercase(java.util.Locale.US) },
             )
-            .mapIndexed { index, rec ->
-                val played = rec.wins + rec.losses
-                StandingRow(
-                    place = (index + 1).toString(),
-                    teamName = rec.name,
-                    teamId = rec.teamId?.toString(),
-                    logoUrl = rec.logoUrl,
-                    matchesPlayed = played,
-                    wins = rec.wins,
-                    losses = rec.losses,
-                    points = (rec.wins * 3).toString(),
-                )
-            }
             .take(24)
-        val qualifyCut = (rows.size / 2).coerceAtLeast(1)
-        return rows.mapIndexed { index, row ->
-            row.copy(advancing = index < qualifyCut)
+
+        val rawRows = sorted.mapIndexed { index, rec ->
+            val played = rec.wins + rec.losses
+            StandingRow(
+                place = (index + 1).toString(),
+                teamName = rec.name,
+                teamId = rec.teamId?.toString(),
+                logoUrl = rec.logoUrl,
+                matchesPlayed = played,
+                wins = rec.wins,
+                losses = rec.losses,
+                points = rec.wins.toString(),
+            )
+        }
+        val gamesPerSeries = pairGamesCount.values
+            .groupingBy { it }
+            .eachCount()
+            .maxByOrNull { it.value }
+            ?.key
+            ?.coerceIn(1, 3)
+            ?: 2
+
+        return assignStandingZones(
+            rows = rawRows,
+            isGroupFinished = isGroupFinished,
+            playoffTeamIds = playoffTeamIds,
+            upperBracketTeamIds = upperBracketTeamIds,
+            gamesPerSeries = gamesPerSeries,
+        )
+    }
+
+    companion object {
+        /**
+         * Computes StandingZone (ADVANCING_UPPER, ADVANCING_LOWER, ELIMINATED, UNDECIDED):
+         * - When playoff teams are known, uses actual playoff participation (100% factual).
+         * - When group stage is finished, partitions into upper/lower/eliminated zones.
+         * - When group stage is still running, computes mathematical clinch & elimination.
+         */
+        internal fun assignStandingZones(
+            rows: List<StandingRow>,
+            isGroupFinished: Boolean,
+            playoffTeamIds: Set<Long> = emptySet(),
+            upperBracketTeamIds: Set<Long> = emptySet(),
+            gamesPerSeries: Int = 2,
+        ): List<StandingRow> {
+            val n = rows.size
+            if (n < 2) return rows
+
+            // 1) Factual playoff participation when playoff stage has already started.
+            if (playoffTeamIds.isNotEmpty()) {
+                val hasBothLanes = upperBracketTeamIds.isNotEmpty() && upperBracketTeamIds.size < playoffTeamIds.size
+                return rows.map { row ->
+                    val tid = row.teamId?.toLongOrNull()
+                    val zone = when {
+                        tid != null && tid in playoffTeamIds -> {
+                            if (hasBothLanes && tid !in upperBracketTeamIds) {
+                                StandingZone.ADVANCING_LOWER
+                            } else {
+                                StandingZone.ADVANCING_UPPER
+                            }
+                        }
+                        else -> StandingZone.ELIMINATED
+                    }
+                    row.copy(
+                        zone = zone,
+                        advancing = zone != StandingZone.ELIMINATED,
+                    )
+                }
+            }
+
+            val qualifySlots = (n / 2).coerceAtLeast(1)
+            val hasTwoTiers = n >= 8
+            val upperSlots = if (hasTwoTiers) (n / 4).coerceIn(2, qualifySlots) else qualifySlots
+
+            // 2) Finished group stage: clear final placement zones.
+            if (isGroupFinished) {
+                return rows.mapIndexed { index, row ->
+                    val zone = when {
+                        index < upperSlots -> StandingZone.ADVANCING_UPPER
+                        index < qualifySlots -> StandingZone.ADVANCING_LOWER
+                        else -> StandingZone.ELIMINATED
+                    }
+                    row.copy(
+                        zone = zone,
+                        advancing = zone != StandingZone.ELIMINATED,
+                    )
+                }
+            }
+
+            // 3) Running group stage: mathematical clinch / elimination.
+            val maxPlayed = rows.maxOfOrNull { it.matchesPlayed ?: 0 } ?: 0
+            val expectedTotal = maxOf(maxPlayed, (n - 1) * gamesPerSeries.coerceAtLeast(1))
+            val winsList = rows.map { it.wins ?: 0 }
+            val maxWinsList = rows.map { row ->
+                val played = row.matchesPlayed ?: 0
+                val remaining = (expectedTotal - played).coerceAtLeast(0)
+                (row.wins ?: 0) + remaining
+            }
+
+            return rows.mapIndexed { i, row ->
+                val myWins = winsList[i]
+                val myMaxWins = maxWinsList[i]
+                // How many OTHER teams can still reach or beat my current wins?
+                val othersCanCatchOrBeat = rows.indices.count { j -> j != i && maxWinsList[j] >= myWins }
+                // How many OTHER teams already have strictly more wins than my max possible wins?
+                val othersAlreadyAhead = rows.indices.count { j -> j != i && winsList[j] > myMaxWins }
+
+                val zone = when {
+                    othersCanCatchOrBeat < upperSlots -> StandingZone.ADVANCING_UPPER
+                    hasTwoTiers && othersCanCatchOrBeat < qualifySlots -> StandingZone.ADVANCING_LOWER
+                    othersAlreadyAhead >= qualifySlots -> StandingZone.ELIMINATED
+                    else -> StandingZone.UNDECIDED
+                }
+                val adv = when (zone) {
+                    StandingZone.ADVANCING_UPPER, StandingZone.ADVANCING_LOWER -> true
+                    StandingZone.ELIMINATED -> false
+                    StandingZone.UNDECIDED -> null
+                }
+                row.copy(zone = zone, advancing = adv)
+            }
         }
     }
 
@@ -430,7 +557,7 @@ class CompositeTournamentRepository @Inject constructor(
             .replace("::", "/")
             .replace('+', ' ')
             .trim()
-        val cacheKey = "tournament_detail:od-primary:v2:$pageId"
+        val cacheKey = "tournament_detail:od-primary:v3:$pageId"
         val detailSer = TournamentDetails.serializer()
         runCatching {
             val stale = cache.getStale(cacheKey, detailSer)

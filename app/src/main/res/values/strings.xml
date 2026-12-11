@@ -105,7 +105,12 @@
     <string name="round_final">Final</string>
     <string name="round_upper_bracket">Upper Bracket</string>
     <string name="round_lower_bracket">Lower Bracket</string>
+    <string name="round_lower_numbered">Lower Round %1$s</string>
     <string name="round_upper_final">Upper Final</string>
+    <string name="standing_zone_upper">Advancing / Upper</string>
+    <string name="standing_zone_lower">Lower / Stays</string>
+    <string name="standing_zone_eliminated">Eliminated</string>
+    <string name="standing_zone_undecided">In contention</string>
     <string name="round_lower_final">Lower Final</string>
     <string name="round_semifinals">Semifinals</string>
     <string name="round_quarterfinals">Quarterfinals</string>

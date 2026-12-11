@@ -65,6 +65,14 @@ data class BracketMatch(
 )
 
 @Serializable
+enum class StandingZone {
+    ADVANCING_UPPER,
+    ADVANCING_LOWER,
+    ELIMINATED,
+    UNDECIDED,
+}
+
+@Serializable
 data class StandingRow(
     val place: String,
     val teamName: String,
@@ -77,6 +85,7 @@ data class StandingRow(
     val prize: String? = null,
     /** True = green qualify bar, false = red, null = none. */
     val advancing: Boolean? = null,
+    val zone: StandingZone? = null,
 )
 
 @Serializable
