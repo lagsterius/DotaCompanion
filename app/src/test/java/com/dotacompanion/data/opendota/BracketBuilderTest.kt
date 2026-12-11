@@ -74,7 +74,7 @@ class BracketBuilderTest {
     }
 
     @Test
-    fun `non-tree group stage preserves all real series without dropping`() {
+    fun `group-only round-robin stage does not leak into playoff bracket`() {
         // 3 round-robin series where 3rd series is between two losers/unrelated teams
         val matches = listOf(
             LeagueMatchDto(
@@ -113,9 +113,7 @@ class BracketBuilderTest {
         )
 
         val rounds = BracketBuilder.fromLeagueMatches(matches)
-        val allMatches = rounds.flatMap { it.matches }
-        assertEquals(3, allMatches.size)
-        assertTrue(allMatches.any { it.id == "series-203" })
+        assertTrue(rounds.isEmpty())
     }
 
     @Test
@@ -148,12 +146,11 @@ class BracketBuilderTest {
         )
         val logos = mapOf(1L to "https://cdn/a.png", 3L to "https://cdn/c.png")
         val rounds = BracketBuilder.fromLeagueMatches(matches, logos)
-        assertEquals(3, rounds.size) // Group Stage, Semifinals, Final
-        assertEquals("Group Stage", rounds[0].name)
-        assertEquals("Semifinals", rounds[1].name)
-        assertEquals("Final", rounds[2].name)
-        assertEquals("https://cdn/a.png", rounds[2].matches.first().team1LogoUrl)
-        assertEquals("https://cdn/c.png", rounds[2].matches.first().team2LogoUrl)
+        assertEquals(2, rounds.size) // Only Playoffs: Semifinals, Final (Group Stage stays in standings)
+        assertEquals("Semifinals", rounds[0].name)
+        assertEquals("Final", rounds[1].name)
+        assertEquals("https://cdn/a.png", rounds[1].matches.first().team1LogoUrl)
+        assertEquals("https://cdn/c.png", rounds[1].matches.first().team2LogoUrl)
     }
 
     @Test

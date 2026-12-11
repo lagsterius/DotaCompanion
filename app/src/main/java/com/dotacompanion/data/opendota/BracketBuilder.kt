@@ -49,18 +49,9 @@ object BracketBuilder {
             val playoffRounds = buildPlayoffRounds(playoffSeries)
             val upperTeams = extractUpperBracketTeams(playoffRounds)
 
-            val groupRounds = groupStages.mapIndexed { idx, stage ->
-                val name = if (groupStages.size == 1) "Group Stage" else "Stage ${idx + 1}"
-                BracketRound(
-                    name = name,
-                    matches = stage.map { it.bracketMatch },
-                    lane = BracketLane.MAIN,
-                )
-            }
-
             return LeagueBracketAnalysis(
-                rounds = groupRounds + playoffRounds,
-                hasSeparatePlayoffs = true,
+                rounds = playoffRounds,
+                hasSeparatePlayoffs = playoffRounds.isNotEmpty(),
                 groupStageMatchIds = groupMatchIds,
                 playoffTeamIds = playoffTeams,
                 upperBracketTeamIds = upperTeams,
@@ -214,14 +205,9 @@ object BracketBuilder {
         if (matches.size in 4..24) {
             tryDoubleElimination(matches)?.let { return it }
         }
-        // Fallback: preserve all real series chronologically without losing matches.
-        return if (matches.size <= 8) {
-            listOf(BracketRound(name = "Series", matches = matches, lane = BracketLane.MAIN))
-        } else {
-            matches.chunked(8).mapIndexed { index, group ->
-                BracketRound(name = "Stage ${index + 1}", matches = group, lane = BracketLane.MAIN)
-            }
-        }
+        // Group-only / Swiss / Round-Robin stage without a playoff bracket yet:
+        // do not dump all group matches into the Playoffs tab.
+        return emptyList()
     }
 
     private fun buildPlayoffRounds(playoffSeries: List<BracketMatch>): List<BracketRound> {
@@ -235,7 +221,12 @@ object BracketBuilder {
         if (playoffSeries.size in 4..24) {
             tryDoubleElimination(playoffSeries)?.let { return it }
         }
-        return listOf(BracketRound(name = "Playoffs", matches = playoffSeries, lane = BracketLane.MAIN))
+        // Only show flat playoff stage if it is actually playoff-sized (not a huge group stage).
+        return if (playoffSeries.size <= 16) {
+            listOf(BracketRound(name = "Playoffs", matches = playoffSeries, lane = BracketLane.MAIN))
+        } else {
+            emptyList()
+        }
     }
 
     /**

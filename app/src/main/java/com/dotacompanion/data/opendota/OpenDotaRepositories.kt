@@ -340,19 +340,25 @@ class OpenDotaTournamentRepository @Inject constructor(
             var teamId: Long? = null,
             var name: String,
             var logoUrl: String? = null,
-            var wins: Int = 0,
-            var losses: Int = 0,
-        )
+            var seriesWins: Int = 0,
+            var seriesDraws: Int = 0,
+            var seriesLosses: Int = 0,
+            var mapWins: Int = 0,
+            var mapLosses: Int = 0,
+        ) {
+            val mapDiff: Int get() = mapWins - mapLosses
+            val matchesPlayed: Int get() = seriesWins + seriesDraws + seriesLosses
+        }
         val table = linkedMapOf<String, Rec>()
-        val pairGamesCount = mutableMapOf<Pair<String, String>, Int>()
+        val seriesList = collapseMatchesToSeries(past)
 
-        fun upsertTeam(id: Long?, name: String?, logo: String?): Pair<String, Rec>? {
+        fun upsertTeam(id: Long?, name: String?, logo: String?): Rec? {
             val cleanId = id?.takeIf { it > 0 }
             val cleanName = name?.trim()?.takeIf { it.isNotBlank() }
                 ?: cleanId?.let { "Team $it" }
                 ?: return null
             val key = cleanId?.let { "id:$it" } ?: "name:${cleanName.lowercase(java.util.Locale.US)}"
-            val rec = table.getOrPut(key) {
+            return table.getOrPut(key) {
                 Rec(
                     teamId = cleanId,
                     name = cleanName,
@@ -364,60 +370,84 @@ class OpenDotaTournamentRepository @Inject constructor(
                     r.logoUrl = cleanId?.let { teamLogoById[it] } ?: logo ?: teamLogoUrl(cleanId, null)
                 }
             }
-            return key to rec
         }
-        past.forEach { m ->
-            val (keyA, a) = upsertTeam(m.radiantTeamId, m.radiantName, m.radiantLogoUrl) ?: return@forEach
-            val (keyB, b) = upsertTeam(m.direTeamId, m.direName, m.direLogoUrl) ?: return@forEach
-            val pairKey = if (keyA <= keyB) keyA to keyB else keyB to keyA
-            pairGamesCount[pairKey] = (pairGamesCount[pairKey] ?: 0) + 1
-            when (m.radiantWin) {
-                true -> {
-                    a.wins++
-                    b.losses++
+
+        seriesList.forEach { s ->
+            val a = upsertTeam(s.radiantTeamId, s.radiantName, s.radiantLogoUrl) ?: return@forEach
+            val b = upsertTeam(s.direTeamId, s.direName, s.direLogoUrl) ?: return@forEach
+            val rMaps = s.seriesRadiantWins
+            val dMaps = s.seriesDireWins
+            if (rMaps != null && dMaps != null) {
+                a.mapWins += rMaps
+                a.mapLosses += dMaps
+                b.mapWins += dMaps
+                b.mapLosses += rMaps
+                when {
+                    rMaps > dMaps -> {
+                        a.seriesWins++
+                        b.seriesLosses++
+                    }
+                    dMaps > rMaps -> {
+                        b.seriesWins++
+                        a.seriesLosses++
+                    }
+                    else -> {
+                        a.seriesDraws++
+                        b.seriesDraws++
+                    }
                 }
-                false -> {
-                    b.wins++
-                    a.losses++
+            } else {
+                when (s.radiantWin) {
+                    true -> {
+                        a.seriesWins++
+                        a.mapWins++
+                        b.seriesLosses++
+                        b.mapLosses++
+                    }
+                    false -> {
+                        b.seriesWins++
+                        b.mapWins++
+                        a.seriesLosses++
+                        a.mapLosses++
+                    }
+                    null -> Unit
                 }
-                null -> Unit
             }
         }
+
+        val hasDraws = table.values.any { it.seriesDraws > 0 }
+        fun pointsOf(rec: Rec): Int =
+            if (hasDraws) rec.seriesWins * 2 + rec.seriesDraws else rec.seriesWins
+
         val sorted = table.values
             .sortedWith(
-                compareByDescending<Rec> { it.wins }
-                    .thenBy { it.losses }
+                compareByDescending<Rec> { pointsOf(it) }
+                    .thenBy { it.seriesLosses }
+                    .thenByDescending { it.mapDiff }
+                    .thenByDescending { it.mapWins }
                     .thenBy { it.name.lowercase(java.util.Locale.US) },
             )
             .take(24)
 
         val rawRows = sorted.mapIndexed { index, rec ->
-            val played = rec.wins + rec.losses
             StandingRow(
                 place = (index + 1).toString(),
                 teamName = rec.name,
                 teamId = rec.teamId?.toString(),
                 logoUrl = rec.logoUrl,
-                matchesPlayed = played,
-                wins = rec.wins,
-                losses = rec.losses,
-                points = rec.wins.toString(),
+                matchesPlayed = rec.matchesPlayed,
+                wins = rec.seriesWins,
+                losses = rec.seriesLosses,
+                points = pointsOf(rec).toString(),
             )
         }
-        val gamesPerSeries = pairGamesCount.values
-            .groupingBy { it }
-            .eachCount()
-            .maxByOrNull { it.value }
-            ?.key
-            ?.coerceIn(1, 3)
-            ?: 2
 
         return assignStandingZones(
             rows = rawRows,
             isGroupFinished = isGroupFinished,
             playoffTeamIds = playoffTeamIds,
             upperBracketTeamIds = upperBracketTeamIds,
-            gamesPerSeries = gamesPerSeries,
+            gamesPerSeries = 1,
         )
     }
 
@@ -481,7 +511,11 @@ class OpenDotaTournamentRepository @Inject constructor(
 
             // 3) Running group stage: mathematical clinch / elimination.
             val maxPlayed = rows.maxOfOrNull { it.matchesPlayed ?: 0 } ?: 0
-            val expectedTotal = maxOf(maxPlayed, (n - 1) * gamesPerSeries.coerceAtLeast(1))
+            val expectedTotal = if (n >= 12 && maxPlayed <= 5) {
+                maxOf(maxPlayed, 5) // Swiss group stage (5 rounds)
+            } else {
+                maxOf(maxPlayed, (n - 1) * gamesPerSeries.coerceAtLeast(1))
+            }
             val winsList = rows.map { it.wins ?: 0 }
             val maxWinsList = rows.map { row ->
                 val played = row.matchesPlayed ?: 0
@@ -558,7 +592,7 @@ class CompositeTournamentRepository @Inject constructor(
             .replace("::", "/")
             .replace('+', ' ')
             .trim()
-        val cacheKey = "tournament_detail:od-primary:v4:$pageId"
+        val cacheKey = "tournament_detail:od-primary:v6:$pageId"
         val detailSer = TournamentDetails.serializer()
         runCatching {
             val stale = cache.getStale(cacheKey, detailSer)
