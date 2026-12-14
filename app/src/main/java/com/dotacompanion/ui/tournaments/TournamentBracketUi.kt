@@ -367,6 +367,24 @@ fun PlayoffBracketBoard(
     onToggleMatchSpoiler: (String) -> Unit = {},
 ) {
     if (rounds.isEmpty()) return
+    val upper = remember(rounds) { rounds.filter { it.lane == BracketLane.UPPER } }
+    val lower = remember(rounds) { rounds.filter { it.lane == BracketLane.LOWER } }
+    val grand = remember(rounds) { rounds.filter { it.lane == BracketLane.GRAND_FINAL } }
+
+    if (upper.isNotEmpty() && lower.isNotEmpty()) {
+        DoubleEliminationBracketCanvas(
+            upperRounds = upper,
+            lowerRounds = lower,
+            grandFinalRound = grand.firstOrNull(),
+            scoresVisible = scoresVisible,
+            revealedMatchIds = revealedMatchIds,
+            onToggleMatchSpoiler = onToggleMatchSpoiler,
+            onOpenMatch = onOpenMatch,
+            modifier = modifier,
+        )
+        return
+    }
+
     val sections = remember(rounds) { groupBracketSections(rounds) }
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -405,6 +423,345 @@ fun PlayoffBracketBoard(
                     onToggleMatchSpoiler = onToggleMatchSpoiler,
                     onOpenMatch = onOpenMatch,
                 )
+            }
+        }
+    }
+}
+
+/**
+ * Unified Double-Elimination bracket canvas (Cybersport style):
+ * - Single horizontal scroll with alternating vertical column stripes.
+ * - Upper Bracket on top, horizontal divider, Lower Bracket below.
+ * - Grand Final in the rightmost column connected from BOTH Upper Final and Lower Final.
+ */
+@Composable
+private fun DoubleEliminationBracketCanvas(
+    upperRounds: List<BracketRound>,
+    lowerRounds: List<BracketRound>,
+    grandFinalRound: BracketRound?,
+    scoresVisible: Boolean,
+    revealedMatchIds: Set<String>,
+    onToggleMatchSpoiler: (String) -> Unit,
+    onOpenMatch: (Long) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val density = LocalDensity.current
+    val preFinalCols = maxOf(upperRounds.size, lowerRounds.size).coerceAtLeast(1)
+    val hasGrandFinal = grandFinalRound != null && grandFinalRound.matches.isNotEmpty()
+    val totalCols = preFinalCols + if (hasGrandFinal) 1 else 0
+
+    // Map Upper rounds to columns: pin Upper Final to (preFinalCols - 1) right above Lower Final.
+    val upperColForRound = remember(upperRounds, preFinalCols) {
+        upperRounds.indices.map { idx ->
+            if (upperRounds.size < preFinalCols && idx == upperRounds.lastIndex) {
+                preFinalCols - 1
+            } else {
+                idx
+            }
+        }
+    }
+    val upperRoundByCol = remember(upperRounds, upperColForRound) {
+        upperColForRound.mapIndexed { rIdx, col -> col to rIdx }.toMap()
+    }
+    val lowerRoundByCol = remember(lowerRounds) {
+        lowerRounds.indices.associateWith { it }
+    }
+
+    val ubMaxSlots = upperRounds.maxOf { it.matches.size }.coerceAtLeast(1)
+    val lbMaxSlots = lowerRounds.maxOf { it.matches.size }.coerceAtLeast(1)
+    val slotStep = MatchCardHeight + DateHeight + 12.dp
+    val ubSlotsHeight = slotStep * ubMaxSlots
+    val lbSlotsHeight = slotStep * lbMaxSlots
+    val dividerGap = 24.dp
+    val ubSectionHeight = HeaderHeight + ubSlotsHeight
+    val lbSectionHeight = HeaderHeight + lbSlotsHeight
+    val totalHeight = ubSectionHeight + dividerGap + lbSectionHeight + 8.dp
+    val colWidth = MatchCardWidth + RoundGap
+    val totalWidth = colWidth * totalCols
+
+    val headerHPx = with(density) { HeaderHeight.toPx() }
+    val dateHPx = with(density) { DateHeight.toPx() }
+    val ubSlotsPx = with(density) { ubSlotsHeight.toPx() }
+    val lbSlotsPx = with(density) { lbSlotsHeight.toPx() }
+    val ubSectionPx = with(density) { ubSectionHeight.toPx() }
+    val dividerGapPx = with(density) { dividerGap.toPx() }
+    val lbOriginY = ubSectionPx + dividerGapPx
+    val cardWPx = with(density) { MatchCardWidth.toPx() }
+    val gapPx = with(density) { RoundGap.toPx() }
+    val colWPx = cardWPx + gapPx
+
+    fun colLeftX(col: Int): Float = col * colWPx + gapPx / 2f
+    fun colRightX(col: Int): Float = colLeftX(col) + cardWPx
+
+    fun ubCenterY(roundIdx: Int, matchIdx: Int): Float {
+        val count = upperRounds[roundIdx].matches.size.coerceAtLeast(1)
+        val step = ubSlotsPx / count
+        return headerHPx + step * matchIdx + step / 2f + dateHPx / 2f
+    }
+
+    fun lbCenterY(roundIdx: Int, matchIdx: Int): Float {
+        val count = lowerRounds[roundIdx].matches.size.coerceAtLeast(1)
+        val step = lbSlotsPx / count
+        return lbOriginY + headerHPx + step * matchIdx + step / 2f + dateHPx / 2f
+    }
+
+    val ubFinalY = ubCenterY(upperRounds.lastIndex, 0)
+    val lbFinalY = lbCenterY(lowerRounds.lastIndex, 0)
+    val grandFinalCenterY = (ubFinalY + lbFinalY) / 2f
+
+    fun isRevealed(match: BracketMatch): Boolean =
+        scoresVisible || match.id in revealedMatchIds
+
+    val allUpperMatches = remember(upperRounds) { upperRounds.flatMap { it.matches } }
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .width(totalWidth)
+            .height(totalHeight),
+    ) {
+        // 1) Alternating vertical column stripes + horizontal divider + orthogonal connectors
+        Canvas(Modifier.matchParentSize()) {
+            // Alternating column backgrounds
+            for (c in 0 until totalCols) {
+                val bg = when {
+                    hasGrandFinal && c == totalCols - 1 -> DotaPanelElevated.copy(alpha = 0.55f)
+                    c % 2 == 0 -> DotaPanel.copy(alpha = 0.55f)
+                    else -> Color.Transparent
+                }
+                if (bg != Color.Transparent) {
+                    drawRect(
+                        color = bg,
+                        topLeft = androidx.compose.ui.geometry.Offset(c * colWPx, 0f),
+                        size = androidx.compose.ui.geometry.Size(colWPx, size.height),
+                    )
+                }
+            }
+
+            // Horizontal divider between Upper and Lower brackets (stops before Grand Final)
+            val dividerY = ubSectionPx + dividerGapPx / 2f
+            drawLine(
+                color = Color.White.copy(alpha = 0.25f),
+                start = androidx.compose.ui.geometry.Offset(0f, dividerY),
+                end = androidx.compose.ui.geometry.Offset(preFinalCols * colWPx, dividerY),
+                strokeWidth = 2f,
+            )
+
+            val stroke = Stroke(width = 2f, cap = StrokeCap.Round)
+            val lineColor = Color.White.copy(alpha = 0.55f)
+
+            // Upper bracket connectors
+            for (r in 0 until upperRounds.lastIndex) {
+                val leftCol = upperColForRound[r]
+                val rightCol = upperColForRound[r + 1]
+                val left = upperRounds[r].matches
+                val nextCount = upperRounds[r + 1].matches.size
+                val x0 = colRightX(leftCol)
+                val x1 = colLeftX(rightCol)
+                val xMid = (x0 + x1) / 2f
+                val isEqual = left.size == nextCount
+                for (i in 0 until nextCount) {
+                    val yMid = ubCenterY(r + 1, i)
+                    if (isEqual) {
+                        val yL = ubCenterY(r, i)
+                        drawPath(Path().apply { moveTo(x0, yL); lineTo(x1, yMid) }, lineColor, style = stroke)
+                    } else {
+                        val topIdx = i * 2
+                        val botIdx = i * 2 + 1
+                        if (topIdx >= left.size) continue
+                        val yTop = ubCenterY(r, topIdx)
+                        val yBot = if (botIdx < left.size) ubCenterY(r, botIdx) else yTop
+                        val p = Path().apply {
+                            moveTo(x0, yTop); lineTo(xMid, yTop); lineTo(xMid, yMid); lineTo(x1, yMid)
+                            if (botIdx < left.size) {
+                                moveTo(x0, yBot); lineTo(xMid, yBot); lineTo(xMid, yMid)
+                            }
+                        }
+                        drawPath(p, lineColor, style = stroke)
+                    }
+                }
+            }
+
+            // Lower bracket connectors
+            for (r in 0 until lowerRounds.lastIndex) {
+                val left = lowerRounds[r].matches
+                val nextCount = lowerRounds[r + 1].matches.size
+                val x0 = colRightX(r)
+                val x1 = colLeftX(r + 1)
+                val xMid = (x0 + x1) / 2f
+                val isEqual = left.size == nextCount
+                for (i in 0 until nextCount) {
+                    val yMid = lbCenterY(r + 1, i)
+                    if (isEqual) {
+                        val yL = lbCenterY(r, i)
+                        drawPath(Path().apply { moveTo(x0, yL); lineTo(x1, yMid) }, lineColor, style = stroke)
+                    } else {
+                        val topIdx = i * 2
+                        val botIdx = i * 2 + 1
+                        if (topIdx >= left.size) continue
+                        val yTop = lbCenterY(r, topIdx)
+                        val yBot = if (botIdx < left.size) lbCenterY(r, botIdx) else yTop
+                        val p = Path().apply {
+                            moveTo(x0, yTop); lineTo(xMid, yTop); lineTo(xMid, yMid); lineTo(x1, yMid)
+                            if (botIdx < left.size) {
+                                moveTo(x0, yBot); lineTo(xMid, yBot); lineTo(xMid, yMid)
+                            }
+                        }
+                        drawPath(p, lineColor, style = stroke)
+                    }
+                }
+            }
+
+            // Connectors from Upper Final & Lower Final into Grand Final
+            if (hasGrandFinal) {
+                val gfCol = totalCols - 1
+                val xUb = colRightX(upperColForRound.last())
+                val xLb = colRightX(lowerRounds.lastIndex)
+                val xGf = colLeftX(gfCol)
+                val xMid = (maxOf(xUb, xLb) + xGf) / 2f
+                val p = Path().apply {
+                    moveTo(xUb, ubFinalY); lineTo(xMid, ubFinalY); lineTo(xMid, grandFinalCenterY); lineTo(xGf, grandFinalCenterY)
+                    moveTo(xLb, lbFinalY); lineTo(xMid, lbFinalY); lineTo(xMid, grandFinalCenterY)
+                }
+                drawPath(p, lineColor, style = stroke)
+            }
+        }
+
+        // 2) Columns content
+        Row(Modifier.matchParentSize()) {
+            for (c in 0 until preFinalCols) {
+                val ubIdx = upperRoundByCol[c]
+                val lbIdx = lowerRoundByCol[c]
+                Column(
+                    modifier = Modifier
+                        .width(colWidth)
+                        .fillMaxHeight()
+                        .padding(horizontal = RoundGap / 2),
+                ) {
+                    // Upper Bracket half
+                    Column(Modifier.height(ubSectionHeight)) {
+                        if (ubIdx != null) {
+                            val round = upperRounds[ubIdx]
+                            val prevMatches = if (ubIdx > 0) upperRounds[ubIdx - 1].matches else emptyList()
+                            val rowH = ubSlotsHeight / round.matches.size.coerceAtLeast(1)
+                            Text(
+                                localizeRoundName(round.name),
+                                color = DotaGold,
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.height(HeaderHeight).padding(horizontal = 4.dp),
+                            )
+                            round.matches.forEachIndexed { mIdx, match ->
+                                val revealed = isRevealed(match)
+                                val p1 = if (ubIdx > 0) findParentForTeam(match.team1Id, match.team1Name, prevMatches) else null
+                                val p2 = if (ubIdx > 0) findParentForTeam(match.team2Id, match.team2Name, prevMatches) else null
+                                Box(Modifier.fillMaxWidth().height(rowH), contentAlignment = Alignment.Center) {
+                                    Column {
+                                        BracketMatchMetaRow(
+                                            dateText = formatBracketDate(match.startTime),
+                                            revealed = revealed,
+                                            showToggle = !scoresVisible,
+                                            onToggle = { onToggleMatchSpoiler(match.id) },
+                                        )
+                                        PlayoffMatchCard(
+                                            match = match,
+                                            scoresVisible = revealed,
+                                            hideTeam1 = !revealed && p1 != null && !isRevealed(p1),
+                                            hideTeam2 = !revealed && p2 != null && !isRevealed(p2),
+                                            onOpenMatch = onOpenMatch,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(dividerGap))
+
+                    // Lower Bracket half
+                    Column(Modifier.height(lbSectionHeight)) {
+                        if (lbIdx != null) {
+                            val round = lowerRounds[lbIdx]
+                            val prevLb = if (lbIdx > 0) lowerRounds[lbIdx - 1].matches else emptyList()
+                            val parentPool = prevLb + allUpperMatches
+                            val rowH = lbSlotsHeight / round.matches.size.coerceAtLeast(1)
+                            Text(
+                                localizeRoundName(round.name),
+                                color = DotaGold,
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.height(HeaderHeight).padding(horizontal = 4.dp),
+                            )
+                            round.matches.forEach { match ->
+                                val revealed = isRevealed(match)
+                                val p1 = findParentForTeam(match.team1Id, match.team1Name, parentPool)
+                                val p2 = findParentForTeam(match.team2Id, match.team2Name, parentPool)
+                                Box(Modifier.fillMaxWidth().height(rowH), contentAlignment = Alignment.Center) {
+                                    Column {
+                                        BracketMatchMetaRow(
+                                            dateText = formatBracketDate(match.startTime),
+                                            revealed = revealed,
+                                            showToggle = !scoresVisible,
+                                            onToggle = { onToggleMatchSpoiler(match.id) },
+                                        )
+                                        PlayoffMatchCard(
+                                            match = match,
+                                            scoresVisible = revealed,
+                                            hideTeam1 = !revealed && p1 != null && !isRevealed(p1),
+                                            hideTeam2 = !revealed && p2 != null && !isRevealed(p2),
+                                            onOpenMatch = onOpenMatch,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Grand Final column
+            if (hasGrandFinal) {
+                val gfMatch = grandFinalRound!!.matches.first()
+                val revealed = isRevealed(gfMatch)
+                val parentPool = upperRounds.last().matches + lowerRounds.last().matches
+                val p1 = findParentForTeam(gfMatch.team1Id, gfMatch.team1Name, parentPool)
+                val p2 = findParentForTeam(gfMatch.team2Id, gfMatch.team2Name, parentPool)
+                val topOffsetDp = with(density) {
+                    (grandFinalCenterY - headerHPx - (dateHPx + MatchCardHeight.toPx()) / 2f).coerceAtLeast(0f).toDp()
+                }
+                Column(
+                    modifier = Modifier
+                        .width(colWidth)
+                        .fillMaxHeight()
+                        .padding(horizontal = RoundGap / 2),
+                ) {
+                    Text(
+                        localizeRoundName(grandFinalRound.name),
+                        color = DotaGold,
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.height(HeaderHeight).padding(horizontal = 4.dp),
+                    )
+                    Spacer(Modifier.height(topOffsetDp))
+                    BracketMatchMetaRow(
+                        dateText = formatBracketDate(gfMatch.startTime),
+                        revealed = revealed,
+                        showToggle = !scoresVisible,
+                        onToggle = { onToggleMatchSpoiler(gfMatch.id) },
+                    )
+                    PlayoffMatchCard(
+                        match = gfMatch,
+                        scoresVisible = revealed,
+                        hideTeam1 = !revealed && p1 != null && !isRevealed(p1),
+                        hideTeam2 = !revealed && p2 != null && !isRevealed(p2),
+                        isFinalRound = true,
+                        onOpenMatch = onOpenMatch,
+                    )
+                }
             }
         }
     }

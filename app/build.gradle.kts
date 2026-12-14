@@ -40,6 +40,11 @@ android {
             "LIQUIPEDIA_API_KEY",
             "\"${localProperties.getProperty("LIQUIPEDIA_API_KEY", "")}\""
         )
+        buildConfigField(
+            "String",
+            "PANDASCORE_API_KEY",
+            "\"${localProperties.getProperty("PANDASCORE_API_KEY", "")}\""
+        )
     }
 
     buildTypes {

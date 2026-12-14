@@ -26,7 +26,7 @@ data class Tournament(
 enum class TournamentStatus { PAST, RUNNING, UPCOMING, UNKNOWN }
 
 @Serializable
-enum class DataSource { LIQUIPEDIA, OPENDOTA }
+enum class DataSource { LIQUIPEDIA, OPENDOTA, PANDASCORE }
 
 @Serializable
 data class TournamentDetails(

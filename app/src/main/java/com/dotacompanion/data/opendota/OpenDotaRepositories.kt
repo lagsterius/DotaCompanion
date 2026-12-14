@@ -2,6 +2,7 @@ package com.dotacompanion.data.opendota
 
 import com.dotacompanion.data.local.ApiCacheStore
 import com.dotacompanion.data.local.CacheTtl
+import com.dotacompanion.data.pandascore.PandaScoreTournamentDataSource
 import com.dotacompanion.domain.model.DataSource
 import com.dotacompanion.domain.model.LiveGame
 import com.dotacompanion.domain.model.MatchDetails
@@ -555,21 +556,30 @@ class OpenDotaTournamentRepository @Inject constructor(
 }
 
 /**
- * Single primary source for tournaments: OpenDota leagues + proMatches + live.
- * Liquipedia paths are intentionally unused (fragile / empty in production).
+ * Primary source for tournaments: PandaScore (when PANDASCORE_API_KEY is configured),
+ * with automatic fallback to OpenDota leagues + proMatches + live.
  */
 @Singleton
 class CompositeTournamentRepository @Inject constructor(
     private val openDota: OpenDotaTournamentRepository,
+    private val pandaScore: PandaScoreTournamentDataSource,
     private val preferences: com.dotacompanion.domain.repository.PreferencesRepository,
     private val cache: ApiCacheStore,
 ) : TournamentRepository {
     private val listedById = java.util.concurrent.ConcurrentHashMap<String, Tournament>()
 
-    override fun isUsingLiquipedia(): Boolean = false
+    override fun isUsingLiquipedia(): Boolean = pandaScore.isEnabled()
 
     override suspend fun getTournaments(status: TournamentStatus): Result<List<Tournament>> {
         val lookback = preferences.pastTournamentsDays.first()
+        if (pandaScore.isEnabled()) {
+            val psResult = pandaScore.getTournaments(status, lookback)
+            val psList = psResult.getOrNull()
+            if (!psList.isNullOrEmpty() || status == TournamentStatus.UPCOMING) {
+                psList?.let(::rememberListed)
+                return psResult
+            }
+        }
         val cacheKey = "tournaments:od-primary:v1:${status.name}:$lookback"
         val listTtl = if (status == TournamentStatus.PAST) CacheTtl.IMMUTABLE_MS else CacheTtl.TOURNAMENTS_MS
         cache.getFresh(cacheKey, listTtl, ListSerializer(Tournament.serializer()))
@@ -592,7 +602,12 @@ class CompositeTournamentRepository @Inject constructor(
             .replace("::", "/")
             .replace('+', ' ')
             .trim()
-        val cacheKey = "tournament_detail:od-primary:v7:$pageId"
+        val psSerieId = PandaScoreTournamentDataSource.parseSerieId(pageId)
+        val cacheKey = if (psSerieId != null) {
+            "tournament_detail:ps:v1:$psSerieId"
+        } else {
+            "tournament_detail:od-primary:v7:$pageId"
+        }
         val detailSer = TournamentDetails.serializer()
         runCatching {
             val stale = cache.getStale(cacheKey, detailSer)
@@ -606,7 +621,18 @@ class CompositeTournamentRepository @Inject constructor(
             return Result.success(it)
         }
 
-        // OpenDota league ids are numeric. Non-numeric leftovers (old LP nav) → not found.
+        if (psSerieId != null) {
+            return pandaScore.getTournamentDetails(psSerieId).onSuccess { details ->
+                val past = isPastTournament(details)
+                if (hasRichDetails(details) || past) {
+                    runCatching { cache.put(cacheKey, details, detailSer, immutable = past) }
+                }
+            }.recoverCatching { e ->
+                cache.getStale(cacheKey, detailSer) ?: throw e
+            }
+        }
+
+        // OpenDota league ids are numeric. Non-numeric leftovers → not found.
         if (!pageId.all { it.isDigit() }) {
             val seed = listedById[pageId]
             return Result.failure(
@@ -820,6 +846,7 @@ class OpenDotaPlayerRepository @Inject constructor(
 class OpenDotaMatchRepository @Inject constructor(
     private val api: OpenDotaApi,
     private val tournamentRepository: TournamentRepository,
+    private val pandaScore: PandaScoreTournamentDataSource,
     private val cache: ApiCacheStore,
     private val teamLogoCache: TeamLogoCache,
     private val referenceCache: OpenDotaReferenceCache,
@@ -882,6 +909,12 @@ class OpenDotaMatchRepository @Inject constructor(
         }
 
     override suspend fun getUpcomingProMatches(): Result<List<MatchSummary>> = runCatchingApi {
+        if (pandaScore.isEnabled()) {
+            val psUpcoming = pandaScore.getUpcomingMatches().getOrNull()
+            if (!psUpcoming.isNullOrEmpty()) {
+                return@runCatchingApi psUpcoming
+            }
+        }
         val cacheKey = "upcoming_matches:od-primary:v1"
         val ser = ListSerializer(MatchSummary.serializer())
         cache.getFresh(cacheKey, CacheTtl.TOURNAMENT_DETAIL_MS, ser)?.let {

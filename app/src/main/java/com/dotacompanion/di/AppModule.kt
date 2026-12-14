@@ -10,6 +10,7 @@ import com.dotacompanion.data.opendota.OpenDotaApi
 import com.dotacompanion.data.opendota.OpenDotaMatchRepository
 import com.dotacompanion.data.opendota.OpenDotaPlayerRepository
 import com.dotacompanion.data.opendota.OpenDotaTeamRepository
+import com.dotacompanion.data.pandascore.PandaScoreApi
 import com.dotacompanion.data.prefs.PreferencesRepositoryImpl
 import com.dotacompanion.data.valve.Dota2DatafeedApi
 import com.dotacompanion.data.wiki.WikiRepositoryImpl
@@ -62,6 +63,8 @@ object NetworkModule {
                     .addQueryParameter("api_key", BuildConfig.OPENDOTA_API_KEY)
                     .build()
                 builder.url(newUrl)
+            } else if (url.host.contains("pandascore") && BuildConfig.PANDASCORE_API_KEY.isNotBlank()) {
+                builder.header("Authorization", "Bearer ${BuildConfig.PANDASCORE_API_KEY}")
             }
             chain.proceed(builder.build())
         }
@@ -110,6 +113,18 @@ object NetworkModule {
             .addConverterFactory(json.asConverterFactory(contentType))
             .build()
             .create(Dota2DatafeedApi::class.java)
+    }
+
+    @Provides
+    @Singleton
+    fun providePandaScoreApi(client: OkHttpClient, json: Json): PandaScoreApi {
+        val contentType = "application/json".toMediaType()
+        return Retrofit.Builder()
+            .baseUrl("https://api.pandascore.co/")
+            .client(client)
+            .addConverterFactory(json.asConverterFactory(contentType))
+            .build()
+            .create(PandaScoreApi::class.java)
     }
 
     @Provides
