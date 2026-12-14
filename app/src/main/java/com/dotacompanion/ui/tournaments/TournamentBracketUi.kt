@@ -1168,6 +1168,7 @@ private fun localizeRoundName(name: String): String {
         key == "final" || key.endsWith(" final") && !key.contains("upper") && !key.contains("lower") ->
             R.string.round_final
         key.contains("upper") && key.contains("final") -> R.string.round_upper_final
+        key.contains("lower") && key.contains("semi") -> R.string.round_lower_semifinal
         key.contains("lower") && key.contains("final") -> R.string.round_lower_final
         key.contains("semi") -> R.string.round_semifinals
         key.contains("quarter") -> R.string.round_quarterfinals

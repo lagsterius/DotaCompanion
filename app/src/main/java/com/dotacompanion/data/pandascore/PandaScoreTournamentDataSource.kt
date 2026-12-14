@@ -8,6 +8,9 @@ import com.dotacompanion.data.opendota.LeagueMatchDto
 import com.dotacompanion.data.opendota.OpenDotaReferenceCache
 import com.dotacompanion.data.opendota.OpenDotaTournamentRepository
 import com.dotacompanion.data.opendota.runCatchingApi
+import com.dotacompanion.domain.model.BracketLane
+import com.dotacompanion.domain.model.BracketMatch
+import com.dotacompanion.domain.model.BracketRound
 import com.dotacompanion.domain.model.DataSource
 import com.dotacompanion.domain.model.MatchLifecycle
 import com.dotacompanion.domain.model.MatchSummary
@@ -134,40 +137,15 @@ class PandaScoreTournamentDataSource @Inject constructor(
                 else -> TournamentStatus.PAST
             }
 
-            // Build Playoff bracket strictly from playoff stage matches
+            // Build Playoff bracket strictly from playoff stage matches (including upcoming & TBD slots)
             val playoffStageIds = playoffStages.map { it.id }.toSet()
             val playoffMatches = rawMatches
                 .filter { it.status != "canceled" && (playoffStageIds.isEmpty() || it.tournamentId in playoffStageIds) }
-                .filter { it.opponents.size >= 2 }
 
-            val bracketDtos = playoffMatches.map { m ->
-                val t1 = m.opponents.getOrNull(0)?.opponent
-                val t2 = m.opponents.getOrNull(1)?.opponent
-                val s1 = m.results.firstOrNull { it.teamId == t1?.id }?.score
-                val s2 = m.results.firstOrNull { it.teamId == t2?.id }?.score
-                val rWin = when {
-                    m.winnerId != null && t1?.id != null -> m.winnerId == t1.id
-                    s1 != null && s2 != null && s1 != s2 -> s1 > s2
-                    else -> null
-                }
-                LeagueMatchDto(
-                    matchId = m.id,
-                    duration = if (m.status == "finished") 1800 else 0,
-                    startTime = parseIsoEpochSec(m.beginAt ?: m.scheduledAt),
-                    radiantTeamId = t1?.id,
-                    radiantName = t1?.name,
-                    direTeamId = t2?.id,
-                    direName = t2?.name,
-                    radiantScore = s1,
-                    direScore = s2,
-                    radiantWin = rWin,
-                    seriesId = m.id,
-                )
-            }
-            val bracketAnalysis = if (playoffStageIds.isNotEmpty() || stages.size == 1) {
-                BracketBuilder.analyzeLeagueMatches(bracketDtos, logoByPsId)
+            val bracketRounds = if (playoffStageIds.isNotEmpty() || stages.size == 1) {
+                buildPandaScoreBracket(playoffMatches, logoByPsId, ::resolveOdTeamId)
             } else {
-                null
+                emptyList()
             }
 
             // Standings: prefer PandaScore official standings; fall back to group-stage match calculation
@@ -223,7 +201,7 @@ class PandaScoreTournamentDataSource @Inject constructor(
                 teams = allTeams,
                 matches = live + upcoming + past.take(80),
                 standings = standings,
-                bracket = bracketAnalysis?.rounds.orEmpty(),
+                bracket = bracketRounds,
             )
         }
     }
@@ -302,6 +280,134 @@ class PandaScoreTournamentDataSource @Inject constructor(
             seriesDireWins = if (lifecycle != MatchLifecycle.UPCOMING) s2 else null,
             lifecycle = lifecycle,
         )
+    }
+
+    private fun buildPandaScoreBracket(
+        playoffMatches: List<PsMatchDto>,
+        logoByPsId: Map<Long, String>,
+        resolveOdTeamId: (PsTeamDto?) -> Long?,
+    ): List<BracketRound> {
+        if (playoffMatches.isEmpty()) return emptyList()
+
+        data class ParsedSlot(
+            val lane: BracketLane,
+            val roundOrder: Int,
+            val roundLabel: String,
+            val match: BracketMatch,
+        )
+
+        val parsed = playoffMatches.mapNotNull { m ->
+            val prefix = m.name?.substringBefore(':')?.trim().orEmpty()
+            val lower = prefix.lowercase(Locale.US)
+            val lane = when {
+                lower.contains("grand final") || lower == "grand-final" -> BracketLane.GRAND_FINAL
+                lower.contains("lower") || lower.contains("loser") || lower.startsWith("lb ") -> BracketLane.LOWER
+                lower.contains("upper") || lower.contains("winner") || lower.startsWith("ub ") -> BracketLane.UPPER
+                else -> null
+            } ?: return@mapNotNull null
+
+            val (order, label) = when (lane) {
+                BracketLane.GRAND_FINAL -> 100 to "Grand Final"
+                BracketLane.UPPER -> when {
+                    lower.contains("round of 16") || lower.contains("round 1") -> 1 to "Round of 16"
+                    lower.contains("quarter") -> 2 to "Quarterfinals"
+                    lower.contains("semi") -> 3 to "Semifinals"
+                    lower.contains("final") -> 4 to "Upper Final"
+                    else -> 2 to prefix.replace(Regex("""\s+\d+$"""), "").ifBlank { "Upper Bracket" }
+                }
+                BracketLane.LOWER -> when {
+                    lower.contains("final") && !lower.contains("semi") && !lower.contains("quarter") -> 9 to "Lower Final"
+                    lower.contains("semi") -> 8 to "Lower Semifinal"
+                    lower.contains("quarter") -> 7 to "Lower Round 3"
+                    Regex("""round\s*(\d+)""").containsMatchIn(lower) -> {
+                        val num = Regex("""round\s*(\d+)""").find(lower)?.groupValues?.get(1)?.toIntOrNull() ?: 1
+                        num to "Lower Round $num"
+                    }
+                    else -> 5 to prefix.replace(Regex("""\s+\d+$"""), "").ifBlank { "Lower Bracket" }
+                }
+                BracketLane.MAIN -> 0 to "Playoffs"
+            }
+
+            val t1 = m.opponents.getOrNull(0)?.opponent
+            val t2 = m.opponents.getOrNull(1)?.opponent
+            val s1 = m.results.firstOrNull { it.teamId == t1?.id }?.score
+            val s2 = m.results.firstOrNull { it.teamId == t2?.id }?.score
+            val winner = when {
+                m.winnerId != null && t1?.id != null && m.winnerId == t1.id -> 1
+                m.winnerId != null && t2?.id != null && m.winnerId == t2.id -> 2
+                m.status == "finished" && s1 != null && s2 != null && s1 != s2 -> if (s1 > s2) 1 else 2
+                else -> null
+            }
+            val bm = BracketMatch(
+                id = "ps-${m.id}",
+                team1Id = resolveOdTeamId(t1) ?: t1?.id,
+                team2Id = resolveOdTeamId(t2) ?: t2?.id,
+                team1Name = t1?.name,
+                team2Name = t2?.name,
+                team1LogoUrl = t1?.imageUrl ?: t1?.id?.let { logoByPsId[it] },
+                team2LogoUrl = t2?.imageUrl ?: t2?.id?.let { logoByPsId[it] },
+                team1Score = if (m.status == "not_started") null else s1,
+                team2Score = if (m.status == "not_started") null else s2,
+                winner = winner,
+                matchId = 0L,
+                startTime = parseIsoEpochSec(m.beginAt ?: m.scheduledAt),
+            )
+            ParsedSlot(lane = lane, roundOrder = order, roundLabel = label, match = bm)
+        }
+
+        // Use explicit PandaScore bracket structure whenever Upper/Lower/Grand Final labels are present.
+        if (parsed.size >= playoffMatches.size / 2 && parsed.isNotEmpty()) {
+            val laneOrder = mapOf(
+                BracketLane.UPPER to 0,
+                BracketLane.LOWER to 1,
+                BracketLane.GRAND_FINAL to 2,
+                BracketLane.MAIN to 3,
+            )
+            return parsed
+                .groupBy { Triple(it.lane, it.roundOrder, it.roundLabel) }
+                .entries
+                .sortedWith(
+                    compareBy<Map.Entry<Triple<BracketLane, Int, String>, List<ParsedSlot>>> {
+                        laneOrder[it.key.first] ?: 9
+                    }.thenBy { it.key.second },
+                )
+                .map { (key, slots) ->
+                    BracketRound(
+                        name = key.third,
+                        matches = slots.sortedBy { it.match.startTime ?: Long.MAX_VALUE }.map { it.match },
+                        lane = key.first,
+                    )
+                }
+        }
+
+        // Fallback to BracketBuilder when match names don't contain bracket labels.
+        val bracketDtos = playoffMatches
+            .filter { it.opponents.size >= 2 }
+            .map { m ->
+                val t1 = m.opponents.getOrNull(0)?.opponent
+                val t2 = m.opponents.getOrNull(1)?.opponent
+                val s1 = m.results.firstOrNull { it.teamId == t1?.id }?.score
+                val s2 = m.results.firstOrNull { it.teamId == t2?.id }?.score
+                val rWin = when {
+                    m.winnerId != null && t1?.id != null -> m.winnerId == t1.id
+                    s1 != null && s2 != null && s1 != s2 -> s1 > s2
+                    else -> null
+                }
+                LeagueMatchDto(
+                    matchId = m.id,
+                    duration = 1800, // Keep upcoming/running playoff matches in bracket
+                    startTime = parseIsoEpochSec(m.beginAt ?: m.scheduledAt),
+                    radiantTeamId = t1?.id,
+                    radiantName = t1?.name,
+                    direTeamId = t2?.id,
+                    direName = t2?.name,
+                    radiantScore = s1,
+                    direScore = s2,
+                    radiantWin = rWin,
+                    seriesId = m.id,
+                )
+            }
+        return BracketBuilder.analyzeLeagueMatches(bracketDtos, logoByPsId).rounds
     }
 
     private fun buildSerieTitle(leagueName: String?, serieName: String?): String {

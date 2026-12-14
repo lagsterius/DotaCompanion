@@ -604,7 +604,7 @@ class CompositeTournamentRepository @Inject constructor(
             .trim()
         val psSerieId = PandaScoreTournamentDataSource.parseSerieId(pageId)
         val cacheKey = if (psSerieId != null) {
-            "tournament_detail:ps:v1:$psSerieId"
+            "tournament_detail:ps:v2:$psSerieId"
         } else {
             "tournament_detail:od-primary:v7:$pageId"
         }

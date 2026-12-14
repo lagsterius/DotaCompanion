@@ -106,6 +106,7 @@
     <string name="round_upper_bracket">Верхняя сетка</string>
     <string name="round_lower_bracket">Нижняя сетка</string>
     <string name="round_lower_numbered">Нижняя сетка · Раунд %1$s</string>
+    <string name="round_lower_semifinal">Полуфинал нижней сетки</string>
     <string name="round_upper_final">Финал верхней сетки</string>
     <string name="standing_zone_upper">Выход в плей-офф</string>
     <string name="standing_zone_lower">Стыковые матчи / Нижняя сетка</string>
